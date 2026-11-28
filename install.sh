@@ -15,7 +15,7 @@ command -v jq >/dev/null || { echo "jq not found. Install it: brew install jq" >
 
 echo "Building..."
 mkdir -p "$BIN" "$DATA" "$(dirname "$SETTINGS")" "$(dirname "$PLIST")"
-clang -fobjc-arc -O2 -framework AppKit -Wno-deprecated-declarations -o "$BIN/claude-touchbar" src/main.m
+clang -fobjc-arc -O2 -framework AppKit -framework QuartzCore -Wno-deprecated-declarations -o "$BIN/claude-touchbar" src/main.m
 codesign --force --sign - "$BIN/claude-touchbar" 2>/dev/null
 install -m 755 bin/claude-touchbar-hook bin/claude-touchbar-statusline "$BIN/"
 
@@ -50,6 +50,10 @@ cat > "$PLIST" <<PLIST
 </dict></plist>
 PLIST
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || break
+  sleep 0.5
+done
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 echo "Done. The critter lives in your Control Strip; start a new Claude Code session to wake it."

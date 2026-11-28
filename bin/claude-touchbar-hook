@@ -19,5 +19,6 @@ for _ in 1 2 3 4 5 6; do
 done
 printf '%s' "$input" | jq -c --arg prev "$prev" --arg tty "$tty" --arg term "${TERM_PROGRAM:-}" '{
   e: .hook_event_name, tool: .tool_name, msg: .message, cwd: .cwd, t: now, tty: $tty, term: $term,
+  cmd: ((.tool_input.command // "") | .[0:120]),
   turn: (if .hook_event_name == "UserPromptSubmit" then now else ($prev | tonumber? // null) end)
 }' > "$file.tmp" && mv "$file.tmp" "$file"

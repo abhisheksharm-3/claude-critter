@@ -1,18 +1,19 @@
 /**
  * Puts an animated pixel critter in the Touch Bar Control Strip, in every app, showing what Claude Code is doing.
- * State comes from hooks (~/.claude/touchbar-state.json), stats from the statusline (~/.claude/touchbar-status.json).
- * Tapping the critter pins a full-width view; a permission prompt pins it on its own.
+ * State comes from hooks (~/.claude/touchbar/<session>.state.json), stats from the statusline (<session>.status.json).
+ * Tapping the critter pins a full-width view; a permission prompt or a long run finishing pins it on its own.
  */
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 
 static NSString *const kItemID = @"com.github.claude-touchbar";
 
-/**
- * Seconds "Done!" stays up before falling back to "Ready".
- * ponytail: one global state file, so with several sessions the last hook to fire wins.
- */
+/** Seconds "Done!" stays up before falling back to "Ready". */
 static const NSTimeInterval kDoneHold = 12;
+
+/** A finished turn at least this long earns confetti. */
+static const NSTimeInterval kPartyAfter = 300;
 
 @interface NSTouchBarItem (Private)
 + (void)addSystemTrayItem:(NSTouchBarItem *)item;
@@ -33,36 +34,115 @@ static NSColor *ramp(double pct) {
     return rgb(pct >= 90 ? 0xFF5F5F : pct >= 75 ? 0xFF8C3A : pct >= 50 ? 0xFFD75F : 0x5FFFD7, 1);
 }
 
+/** Bold system font with fixed-width digits, so changing numbers never shift their neighbours. */
+static NSFont *numberFont(CGFloat size, NSFontWeight weight) { return [NSFont monospacedDigitSystemFontOfSize:size weight:weight]; }
+
 static NSAttributedString *tinted(NSString *text, NSColor *color) {
     return [[NSAttributedString alloc] initWithString:text attributes:@{
-        NSForegroundColorAttributeName: color, NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightBold]}];
+        NSForegroundColorAttributeName: color, NSFontAttributeName: numberFont(12, NSFontWeightBold)}];
+}
+
+/** A stable body colour per session, so threads are told apart at a glance. */
+static NSColor *sessionHue(NSString *sid) {
+    static const int hues[] = {0xE07F5F, 0x9D8CFF, 0x4FC7A0, 0x5AA9F0, 0xF2A65A, 0xE86A92};
+    return rgb(hues[sid.hash % (sizeof hues / sizeof *hues)], 1);
+}
+
+/** Draws a pixel sprite whose top-left corner is at (x, top); each character maps to a colour, '.' is empty. */
+static void drawSprite(NSArray<NSString *> *rows, NSDictionary<NSString *, NSColor *> *colors, CGFloat x, CGFloat top, CGFloat px) {
+    [rows enumerateObjectsUsingBlock:^(NSString *row, NSUInteger y, BOOL *stop) {
+        for (NSUInteger i = 0; i < row.length; i++) {
+            NSColor *c = colors[[row substringWithRange:NSMakeRange(i, 1)]];
+            if (!c) continue;
+            [c setFill];
+            NSRectFill(NSMakeRect(x + i * px, top - (y + 1) * px, px, px));
+        }
+    }];
+}
+
+/** True when the user turned on Reduce Motion; every move then becomes a plain fade. */
+static BOOL reduceMotion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+/** Moves a view into place from (dx, dy) points away while fading it in, so content arrives from where it came. */
+static void slideIn(NSView *view, CGFloat dx, CGFloat dy) {
+    view.wantsLayer = YES;
+    CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform.translation"];
+    move.fromValue = [NSValue valueWithSize:reduceMotion() ? NSZeroSize : NSMakeSize(dx, dy)];
+    move.toValue = [NSValue valueWithSize:NSZeroSize];
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0;
+    fade.toValue = @1;
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[move, fade];
+    group.duration = 0.3;
+    group.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [view.layer addAnimation:group forKey:@"slideIn"];
 }
 
 /**
  * A shaded 16x12 pixel blob with blush, glinting eyes and stepping feet, animated by mood.
+ * It holds a prop for the current tool, glows by mood, squashes on every mood change, and has idle moments at rest.
  * Overlays: sweaty (context nearly full), panicked (near the 5h limit), sleepy (idle a while), faded (prompt cache cold).
+ * With showsRing set it draws a context ring around itself, for the Control Strip where no numbers fit.
  */
 @interface Critter : NSView
-@property Mood mood;
+@property (nonatomic) Mood mood;
 @property NSTimeInterval t;
-@property BOOL sweaty, panicked, sleepy, faded;
+@property BOOL sweaty, panicked, sleepy, faded, showsRing;
+@property (nonatomic) NSColor *hue;
+@property NSString *prop;
+@property CGFloat ring;
+@property NSColor *ringColor;
 @end
 
+typedef NS_ENUM(NSInteger, Idle) { IdleNone, IdleStretch, IdleYawn, IdleWave, IdleLookUp };
+
 @implementation Critter {
-    CGFloat _bob, _jitter;
+    CGFloat _bob, _jitter, _eyeLift;
+    NSTimeInterval _moodChangedAt, _hueChangedAt;
+    NSColor *_fromHue;
+    NSDictionary<NSString *, NSColor *> *_palette;
 }
 
 - (NSSize)intrinsicContentSize { return NSMakeSize(46, 30); }
 
-static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
+static const CGFloat kPx = 2, kLeft = 3, kBase = 2.5;
+
+- (void)setMood:(Mood)mood {
+    if (mood != _mood) _moodChangedAt = self.t;
+    _mood = mood;
+}
+
+/** Changing session colour cross-fades over 0.4 seconds rather than snapping. */
+- (void)setHue:(NSColor *)hue {
+    if ([hue isEqual:_hue]) return;
+    _fromHue = _hue ?: hue;
+    _hueChangedAt = self.t;
+    _hue = hue;
+}
+
+- (void)updatePaletteAt:(NSTimeInterval)t {
+    CGFloat p = reduceMotion() ? 1 : MIN(1, (t - _hueChangedAt) / 0.4);
+    if (_palette && p >= 1 && _fromHue == _hue) return;
+    NSColor *base = [_fromHue blendedColorWithFraction:p ofColor:_hue] ?: _hue;
+    if (p >= 1) _fromHue = _hue;
+    _palette = @{@"o": base, @"h": [base blendedColorWithFraction:0.4 ofColor:NSColor.whiteColor],
+                 @"s": [base blendedColorWithFraction:0.25 ofColor:NSColor.blackColor], @"b": rgb(0xFF9E9E, 1)};
+}
 
 - (void)pixelAt:(CGFloat)col row:(CGFloat)row {
     NSRectFill(NSMakeRect(kLeft + col * kPx + _jitter, kBase + (11 - row) * kPx + _bob, kPx, kPx));
 }
 
+/** Which idle moment is playing at time t: one every 25 seconds, so it stays a treat, each lasting 1.8 seconds. */
+- (Idle)idleAt:(NSTimeInterval)t {
+    if (self.mood != MoodReady || self.sleepy || self.faded || reduceMotion() || fmod(t, 25) > 1.8) return IdleNone;
+    NSInteger window = (NSInteger)(t / 25);
+    return (Idle)(1 + (window * 7 + 3) % 4);
+}
+
 - (void)drawRect:(NSRect)dirty {
     static NSArray<NSString *> *body, *feetA, *feetB;
-    static NSDictionary<NSString *, NSColor *> *palette;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         body = @[@".....oooooo.....", @"...oohhoooooo...", @"..ohhooooooooo..", @".ohooooooooooos.",
@@ -70,10 +150,19 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
                  @"..soooooooooss..", @"...ssssssssss..."];
         feetA = @[@"....ss....ss...."];
         feetB = @[@"...ss......ss..."];
-        palette = @{@"o": rgb(0xE07F5F, 1), @"h": rgb(0xF6B094, 1), @"s": rgb(0xB3583F, 1), @"b": rgb(0xFF9E9E, 1)};
     });
     NSTimeInterval t = self.t;
+    if (!_hue) self.hue = rgb(0xE07F5F, 1);
+    [self updatePaletteAt:t];
     Mood mood = self.mood;
+    Idle idle = [self idleAt:t];
+    CGFloat idlePhase = sin(M_PI * MIN(1, fmod(t, 25) / 1.8));
+
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    CGContextSetAlpha(ctx, self.faded ? 0.5 : 1);
+    [self drawGlowAt:t];
+    if (self.showsRing) [self drawRing];
+
     CGFloat pace = mood == MoodThinking ? 9 : 2.2;
     BOOL stepB = (NSInteger)(t * pace / M_PI) % 2;
     CGFloat bob = mood == MoodThinking ? fabs(sin(t * pace)) * 1.5
@@ -81,26 +170,87 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
                 : mood == MoodDone     ? MAX(0, sin(t * 6)) * 3
                 : self.sleepy           ? (sin(t * 1.2) + 1) * 0.25
                 : (sin(t * 2.2) + 1) * 0.5;
-    _bob = round(bob * 2) / 2;
+    CGFloat feetBob = round(bob * 2) / 2;
+    CGFloat bodyBob = feetBob + (idle == IdleStretch ? round(idlePhase * 5) / 2 : 0);
     _jitter = self.panicked ? (fmod(t * 14, 2) < 1 ? -0.5 : 0.5) : 0;
-    CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext, self.faded ? 0.5 : 1);
+    _eyeLift = idle == IdleLookUp ? 1 : 0;
 
-    CGFloat shadowWidth = 24 - _bob * 2;
-    [rgb(0xE07F5F, 0.22) setFill];
+    CGFloat shadowWidth = 24 - feetBob * 2;
+    [[self.hue colorWithAlphaComponent:0.22] setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kLeft + 16 - shadowWidth / 2, 0.5, shadowWidth, 2)] fill];
 
-    NSArray<NSString *> *rows = [body arrayByAddingObjectsFromArray:stepB ? feetB : feetA];
+    [NSGraphicsContext saveGraphicsState];
+    [self applySquashAt:t];
+    _bob = feetBob;
+    [self drawRows:stepB ? feetB : feetA from:10];
+    _bob = bodyBob;
+    [self drawRows:body from:0];
+    [self drawFaceAt:t idle:idle];
+    if (idle == IdleWave) [self drawWaveAt:t];
+    if (self.sweaty) [self drawSweatAt:t];
+    [NSGraphicsContext restoreGraphicsState];
+
+    [self drawMarkAt:t];
+    if (mood == MoodThinking && self.prop) [self drawPropAt:t];
+}
+
+- (void)drawRows:(NSArray<NSString *> *)rows from:(NSUInteger)firstRow {
     [rows enumerateObjectsUsingBlock:^(NSString *row, NSUInteger y, BOOL *stop) {
         for (NSUInteger x = 0; x < row.length; x++) {
-            NSColor *c = palette[[row substringWithRange:NSMakeRange(x, 1)]];
+            NSColor *c = self->_palette[[row substringWithRange:NSMakeRange(x, 1)]];
             if (!c) continue;
             [c setFill];
-            [self pixelAt:x row:y];
+            [self pixelAt:x row:firstRow + y];
         }
     }];
-    [self drawFaceAt:t];
-    [self drawMarkAt:t];
-    if (self.sweaty) [self drawSweatAt:t];
+}
+
+/** Squash wide, then pop tall, for the third of a second after the mood changes. */
+- (void)applySquashAt:(NSTimeInterval)t {
+    CGFloat p = (t - _moodChangedAt) / 0.35;
+    if (p < 0 || p > 1 || reduceMotion()) return;
+    CGFloat wave = sin(p * M_PI * 2) * (1 - p);
+    NSAffineTransform *squash = [NSAffineTransform transform];
+    [squash translateXBy:kLeft + 16 yBy:kBase];
+    [squash scaleXBy:1 + wave * 0.18 yBy:1 - wave * 0.22];
+    [squash translateXBy:-(kLeft + 16) yBy:-kBase];
+    [squash concat];
+}
+
+/** A soft halo by mood: the session's colour while thinking, a red pulse when it needs you, gold when done. */
+- (void)drawGlowAt:(NSTimeInterval)t {
+    NSColor *color = nil;
+    CGFloat strength = 0;
+    if (self.mood == MoodThinking) { color = self.hue; strength = 0.16 + sin(t * 3) * 0.05; }
+    if (self.mood == MoodNeedsYou) { color = rgb(0xFF5F5F, 1); strength = 0.16 + sin(t * 4) * 0.12; }
+    if (self.mood == MoodDone)     { color = rgb(0xFFE08A, 1); strength = 0.18; }
+    if (!color) return;
+    NSGradient *glow = [[NSGradient alloc] initWithColors:@[[color colorWithAlphaComponent:strength], [color colorWithAlphaComponent:0]]];
+    NSRect area = NSMakeRect(kLeft - 4, 0, 40, 30);
+    [glow drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:area] relativeCenterPosition:NSZeroPoint];
+}
+
+/** A thin rounded track around the critter, filled clockwise from the top by context use. */
+- (void)drawRing {
+    NSRect r = NSInsetRect(self.bounds, 1, 1);
+    CGFloat radius = 7;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(NSMidX(r), NSMaxY(r))];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(r), NSMaxY(r)) toPoint:NSMakePoint(NSMaxX(r), NSMinY(r)) radius:radius];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(r), NSMinY(r)) toPoint:NSMakePoint(NSMinX(r), NSMinY(r)) radius:radius];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(r), NSMinY(r)) toPoint:NSMakePoint(NSMinX(r), NSMaxY(r)) radius:radius];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(r), NSMaxY(r)) toPoint:NSMakePoint(NSMidX(r), NSMaxY(r)) radius:radius];
+    [path lineToPoint:NSMakePoint(NSMidX(r), NSMaxY(r))];
+    path.lineWidth = 1.5;
+    path.lineCapStyle = NSLineCapStyleRound;
+    [[NSColor colorWithWhite:1 alpha:0.12] setStroke];
+    [path stroke];
+    if (self.ring <= 0) return;
+    CGFloat length = 2 * (r.size.width + r.size.height) - (8 - 2 * M_PI) * radius;
+    CGFloat dash[2] = {length * MIN(1, self.ring), length};
+    [path setLineDash:dash count:2 phase:0];
+    [(self.ringColor ?: NSColor.whiteColor) setStroke];
+    [path stroke];
 }
 
 /** A pale blue drop sliding down the side of the head. */
@@ -112,23 +262,34 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
     [self pixelAt:14.5 row:0.5 + fall];
 }
 
-/** Eyes glance side to side while working, blink at rest, and turn to happy arches when done. */
-- (void)drawFaceAt:(NSTimeInterval)t {
+/** A little arm waving from the right side. */
+- (void)drawWaveAt:(NSTimeInterval)t {
+    CGFloat lift = sin(t * 14) > 0 ? 1 : 0;
+    [_palette[@"o"] setFill];
+    [self pixelAt:15 row:5 - lift];
+    [self pixelAt:15 row:4 - lift];
+    [_palette[@"h"] setFill];
+    [self pixelAt:15 row:3 - lift];
+}
+
+/** Eyes glance while working, blink at rest, turn to happy arches when done; idle moments yawn or look up. */
+- (void)drawFaceAt:(NSTimeInterval)t idle:(Idle)idle {
     NSColor *ink = rgb(0x2A1915, 1);
     CGFloat look = self.mood == MoodThinking && !self.panicked ? (fmod(t, 2.4) < 1.2 ? -1 : 1) : 0;
     BOOL calm = self.mood != MoodNeedsYou && self.mood != MoodDone && !self.panicked;
-    BOOL blink = calm && (self.sleepy || fmod(t, 3.7) < 0.14);
+    BOOL blink = calm && (self.sleepy || idle == IdleYawn || fmod(t, 3.7) < 0.14);
+    CGFloat eyeRow = 5 - _eyeLift;
     for (CGFloat eye = 4; eye <= 10; eye += 6) {
         CGFloat x = eye + look;
         [ink setFill];
         if (self.mood == MoodDone) {
             [self pixelAt:x - 0.5 row:5]; [self pixelAt:x + 0.5 row:4]; [self pixelAt:x + 1.5 row:5];
         } else if (blink) {
-            [self pixelAt:x row:5]; [self pixelAt:x + 1 row:5];
+            [self pixelAt:x row:eyeRow]; [self pixelAt:x + 1 row:eyeRow];
         } else {
-            [self pixelAt:x + 1 row:4]; [self pixelAt:x row:5]; [self pixelAt:x + 1 row:5];
+            [self pixelAt:x + 1 row:eyeRow - 1]; [self pixelAt:x row:eyeRow]; [self pixelAt:x + 1 row:eyeRow];
             [NSColor.whiteColor setFill];
-            [self pixelAt:x row:4];
+            [self pixelAt:x row:eyeRow - 1];
         }
     }
     [ink setFill];
@@ -136,10 +297,12 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
         [self pixelAt:7 row:7]; [self pixelAt:8 row:7];
     } else if (self.panicked) {
         [self pixelAt:7 row:7]; [self pixelAt:8 row:7]; [self pixelAt:7 row:8]; [self pixelAt:8 row:8];
+    } else if (idle == IdleYawn) {
+        for (CGFloat row = 6.5; row <= 8; row += 0.5) { [self pixelAt:7 row:row]; [self pixelAt:8 row:row]; }
     }
 }
 
-/** A floating "?" when Claude needs you, twinkling four-point sparkles when it is done. */
+/** A floating "?" when Claude needs you, drifting "z"s when it dozes, twinkling sparkles when it is done. */
 - (void)drawMarkAt:(NSTimeInterval)t {
     if (self.mood == MoodNeedsYou) {
         [NSColor.whiteColor setFill];
@@ -173,6 +336,89 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
     }
 }
 
+/**
+ * The tool in hand: a scribbling pencil, a painting brush, a circling magnifier, a terminal with a blinking cursor,
+ * a spinning globe, a hammer striking sparks, a bubbling flask, or a little buddy hopping along while agents run.
+ */
+- (void)drawPropAt:(NSTimeInterval)t {
+    const CGFloat px = 1.5;
+    if ([self.prop isEqualToString:@"build"]) { [self drawHammerAt:t pixel:px]; return; }
+    if ([self.prop isEqualToString:@"brush"]) {
+        drawSprite(@[@".....ww", @"....ww.", @"...ww..", @"..mm...", @".ppp...", @"pp....."],
+                   @{@"w": rgb(0xC98B5A, 1), @"m": rgb(0xD0D8E0, 1), @"p": rgb(0xFF9EB5, 1)},
+                   34 + round(sin(t * 7) * 3) / 2, 18 + round(cos(t * 7) * 2) / 2, px);
+        return;
+    }
+    if ([self.prop isEqualToString:@"test"]) {
+        drawSprite(@[@"..ggg..", @"..g.g..", @"..g.g..", @".g...g.", @"g.lll.g", @"glllllg", @".ggggg."],
+                   @{@"g": rgb(0xD0E8F0, 0.85), @"l": rgb(0x7EE787, 1)}, 34, 16, px);
+        for (int i = 0; i < 3; i++) {
+            CGFloat rise = fmod(t * 0.9 + i / 3.0, 1);
+            [rgb(0xB8F5BE, 1 - rise) setFill];
+            NSRectFill(NSMakeRect(37 + (i - 1) * 2 + round(sin(t * 5 + i) * 2) / 2, 16 + rise * 10, px, px));
+        }
+        return;
+    }
+    if ([self.prop isEqualToString:@"buddy"]) {
+        drawSprite(@[@"..oooo..", @".oooooo.", @".okooko.", @".oooooo.", @"..o..o.."],
+                   @{@"o": rgb(0x4FC7A0, 1), @"k": rgb(0x1E2A24, 1)}, 33, 12 + round(fabs(sin(t * 8)) * 6) / 2, px);
+        return;
+    }
+    if ([self.prop isEqualToString:@"edit"]) {
+        drawSprite(@[@".....ee", @"....yee", @"...yyy.", @"..yyy..", @".wyy...", @".ww....", @"k......"],
+                   @{@"e": rgb(0xFF9EB5, 1), @"y": rgb(0xFFD75F, 1), @"w": rgb(0xF2C9A0, 1), @"k": rgb(0x3A2A24, 1)},
+                   34 + round(sin(t * 12) * 2) / 2, 19 + round(fabs(sin(t * 12)) * 2) / 2, px);
+    } else if ([self.prop isEqualToString:@"search"]) {
+        drawSprite(@[@".rrr...", @"rgggr..", @"rgggr..", @"rgggr..", @".rrrh..", @"....hh.", @".....hh"],
+                   @{@"r": rgb(0xD0D8E0, 1), @"g": rgb(0x9FD8FF, 0.55), @"h": rgb(0x8B5A3C, 1)},
+                   34 + round(cos(t * 4) * 3) / 2, 20 + round(sin(t * 4) * 2) / 2, px);
+    } else if ([self.prop isEqualToString:@"run"]) {
+        BOOL cursor = fmod(t, 0.8) < 0.45;
+        drawSprite(@[@"BBBBBBBB", @"BbbbbbbB", @"BgbbbbbB", @"BbgbbbbB", cursor ? @"BgbcccbB" : @"BgbbbbbB", @"BBBBBBBB"],
+                   @{@"B": rgb(0x6A6A78, 1), @"b": rgb(0x1E1E24, 1), @"g": rgb(0x7EE787, 1), @"c": NSColor.whiteColor},
+                   33, 18, px);
+    } else if ([self.prop isEqualToString:@"web"]) {
+        NSArray<NSString *> *mask = @[@"..xxx..", @".xxxxx.", @"xxxxxxx", @"xxxxxxx", @"xxxxxxx", @".xxxxx.", @"..xxx.."];
+        NSArray<NSString *> *land = @[@"..ll......l...", @".lll....lll...", @"llll...llll..l", @".ll.....lll.ll",
+                                      @"..l......l..l.", @".........ll...", @"....l........."];
+        NSInteger shift = (NSInteger)(t * 3) % 14;
+        NSMutableArray<NSString *> *globe = [NSMutableArray new];
+        for (NSUInteger y = 0; y < mask.count; y++) {
+            NSMutableString *row = [NSMutableString new];
+            for (NSUInteger x = 0; x < 7; x++) {
+                BOOL inside = [mask[y] characterAtIndex:x] == 'x';
+                BOOL ground = [land[y] characterAtIndex:(x + shift) % 14] == 'l';
+                [row appendString:!inside ? @"." : ground ? @"l" : @"o"];
+            }
+            [globe addObject:row];
+        }
+        drawSprite(globe, @{@"o": rgb(0x5AA9F0, 1), @"l": rgb(0x7EE787, 1)}, 34, 19 + round(sin(t * 3) * 2) / 2, px);
+    }
+}
+
+/** A hammer swinging from its grip, striking with a burst of sparks at the bottom of each swing. */
+- (void)drawHammerAt:(NSTimeInterval)t pixel:(CGFloat)px {
+    CGFloat phase = fmod(t * 2.4, 1);
+    CGFloat angle = 38 * cos(phase * 2 * M_PI);
+    NSPoint pivot = NSMakePoint(37.5, 6);
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *swing = [NSAffineTransform transform];
+    [swing translateXBy:pivot.x yBy:pivot.y];
+    [swing rotateByDegrees:angle];
+    [swing translateXBy:-pivot.x yBy:-pivot.y];
+    [swing concat];
+    drawSprite(@[@"hhhhh", @"hhhhh", @"..w..", @"..w..", @"..w..", @"..w..", @"..g.."],
+               @{@"h": rgb(0xB8C0CC, 1), @"w": rgb(0xC98B5A, 1), @"g": rgb(0x5A3A2A, 1)},
+               pivot.x - 2.5 * px, pivot.y + 7 * px, px);
+    [NSGraphicsContext restoreGraphicsState];
+    if (fabs(phase - 0.5) > 0.09) return;
+    CGFloat rad = angle * M_PI / 180;
+    NSPoint head = NSMakePoint(pivot.x - sin(rad) * 6 * px, pivot.y + cos(rad) * 6 * px);
+    [rgb(0xFFE08A, 1) setFill];
+    CGFloat offsets[3][2] = {{3, 2}, {4, -1}, {2, -3}};
+    for (int i = 0; i < 3; i++) NSRectFill(NSMakeRect(head.x + offsets[i][0], head.y + offsets[i][1], 1.5, 1.5));
+}
+
 @end
 
 /** A thin rounded fill bar for context usage. */
@@ -193,9 +439,58 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2;
 }
 @end
 
-static NSTextField *label(CGFloat size, NSFontWeight weight, NSColor *color) {
+/** Pixel confetti that bursts across the whole bar and falls away; it never takes touches. */
+@interface Confetti : NSView
+- (void)burstAt:(NSTimeInterval)now;
+- (void)stepTo:(NSTimeInterval)now;
+@end
+
+typedef struct { CGFloat x, y, vx, vy; int color; } Piece;
+enum { kPieces = 90 };
+
+@implementation Confetti {
+    Piece _pieces[kPieces];
+    NSTimeInterval _start, _last;
+}
+
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)burstAt:(NSTimeInterval)now {
+    if (reduceMotion()) return;
+    _start = _last = now;
+    CGFloat width = MAX(self.bounds.size.width, 600);
+    for (int i = 0; i < kPieces; i++)
+        _pieces[i] = (Piece){arc4random_uniform((uint32_t)width), arc4random_uniform(10), ((int)arc4random_uniform(80) - 40),
+                             40 + arc4random_uniform(70), (int)arc4random_uniform(6)};
+}
+
+- (void)stepTo:(NSTimeInterval)now {
+    if (!_start || now - _start > 3) return;
+    CGFloat dt = now - _last;
+    _last = now;
+    for (int i = 0; i < kPieces; i++) {
+        _pieces[i].vy -= 140 * dt;
+        _pieces[i].x += _pieces[i].vx * dt;
+        _pieces[i].y += _pieces[i].vy * dt;
+    }
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    if (!_start || _last - _start > 3) return;
+    static const int colors[] = {0xFF5F5F, 0xFFD75F, 0x5FFFD7, 0x5AA9F0, 0x9D8CFF, 0xFF9EB5};
+    CGFloat fade = MIN(1, (3 - (_last - _start)) / 0.8);
+    for (int i = 0; i < kPieces; i++) {
+        [rgb(colors[_pieces[i].color], fade) setFill];
+        NSRectFill(NSMakeRect(round(_pieces[i].x), round(_pieces[i].y), 2, 2));
+    }
+}
+
+@end
+
+static NSTextField *label(NSFont *font, NSColor *color) {
     NSTextField *l = [NSTextField labelWithString:@""];
-    l.font = [NSFont systemFontOfSize:size weight:weight];
+    l.font = font;
     l.textColor = color;
     l.lineBreakMode = NSLineBreakByTruncatingTail;
     return l;
@@ -224,14 +519,57 @@ static NSString *tokens(double n) {
     return [NSString stringWithFormat:@"%.0f", n];
 }
 
-/** Maps a tool name to what the critter says it is doing. */
-static NSString *activity(NSString *tool) {
-    NSDictionary *names = @{@"Edit": @"Editing files", @"Write": @"Editing files", @"NotebookEdit": @"Editing files",
-                            @"Read": @"Reading files", @"Grep": @"Searching", @"Glob": @"Searching",
-                            @"Bash": @"Running commands", @"WebFetch": @"Browsing the web", @"WebSearch": @"Browsing the web",
-                            @"Agent": @"Running agents", @"Task": @"Running agents"};
-    if (!tool.length) return @"Working";
-    return names[tool] ?: ([tool hasPrefix:@"mcp__"] ? @"Using tools" : tool);
+/** True when a shell command looks like the given kind of work, matched on whole words. */
+static BOOL commandIs(NSString *cmd, NSString *pattern) {
+    return [cmd rangeOfString:pattern options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+/** Maps a tool name (and, for Bash, its command) to what the critter says it is doing and the prop it holds. */
+static NSArray<NSString *> *activity(NSString *tool, NSString *cmd) {
+    if ([tool isEqualToString:@"Bash"] && cmd.length) {
+        if (commandIs(cmd, @"\\b(test|tests|jest|vitest|pytest|rspec|mocha|spec)\\b")) return @[@"Running tests", @"test"];
+        if (commandIs(cmd, @"\\b(build|make|compile|install|clang|gcc|swiftc|cargo|gradle|gradlew|xcodebuild|tsc|webpack|vite)\\b"))
+            return @[@"Building", @"build"];
+    }
+    NSDictionary *known = @{@"Edit": @[@"Editing files", @"edit"], @"Write": @[@"Writing files", @"brush"],
+                            @"NotebookEdit": @[@"Editing files", @"edit"], @"Read": @[@"Reading files", @"search"],
+                            @"Grep": @[@"Searching", @"search"], @"Glob": @[@"Searching", @"search"],
+                            @"Bash": @[@"Running commands", @"run"], @"WebFetch": @[@"Browsing the web", @"web"],
+                            @"WebSearch": @[@"Browsing the web", @"web"], @"Agent": @[@"Running agents", @"buddy"],
+                            @"Task": @[@"Running agents", @"buddy"]};
+    if (!tool.length) return @[@"Working", @""];
+    return known[tool] ?: @[[tool hasPrefix:@"mcp__"] ? @"Using tools" : tool, @""];
+}
+
+/** The word on the title while Claude works: one per turn, changing every 6 seconds. */
+static NSString *workingWord(NSDate *turnStart) {
+    static NSArray<NSString *> *words;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        words = @[@"Noodling", @"Percolating", @"Tinkering", @"Mulling", @"Brewing", @"Whittling", @"Scheming",
+                  @"Untangling", @"Puzzling", @"Simmering", @"Rummaging", @"Doodling", @"Fiddling", @"Pondering",
+                  @"Cogitating", @"Marinating", @"Sleuthing", @"Kneading", @"Conjuring", @"Wrangling", @"Spelunking",
+                  @"Hatching", @"Sculpting", @"Crunching", @"Musing", @"Stitching", @"Juggling", @"Distilling",
+                  @"Plotting", @"Mapping", @"Weaving", @"Polishing", @"Hunting", @"Assembling", @"Riffing",
+                  @"Gardening", @"Baking", @"Whisking", @"Sifting", @"Fermenting", @"Tempering", @"Glazing",
+                  @"Folding", @"Braiding", @"Knitting", @"Crocheting", @"Quilting", @"Embroidering", @"Tailoring",
+                  @"Hemming", @"Carving", @"Chiseling", @"Sanding", @"Varnishing", @"Soldering", @"Welding",
+                  @"Forging", @"Smelting", @"Tuning", @"Calibrating", @"Charting", @"Surveying", @"Scouting",
+                  @"Foraging", @"Trekking", @"Wandering", @"Meandering", @"Rambling", @"Roaming", @"Orbiting",
+                  @"Stargazing", @"Daydreaming", @"Brainstorming", @"Hypothesizing", @"Theorizing", @"Deducing",
+                  @"Inferring", @"Reckoning", @"Tallying", @"Tabulating", @"Composing", @"Harmonizing",
+                  @"Improvising", @"Jamming", @"Strumming", @"Drumming", @"Humming", @"Whistling", @"Choreographing",
+                  @"Pirouetting", @"Papercrafting", @"Collaging", @"Sketching", @"Inking", @"Painting", @"Shading",
+                  @"Burnishing", @"Gilding", @"Mosaicking", @"Tessellating", @"Excavating", @"Unearthing",
+                  @"Decoding", @"Deciphering", @"Transmuting", @"Alchemizing", @"Enchanting", @"Spellcasting",
+                  @"Summoning", @"Divining", @"Sprouting", @"Blossoming", @"Germinating", @"Pollinating",
+                  @"Composting", @"Pruning", @"Grafting", @"Harvesting", @"Bundling", @"Packing", @"Shuffling",
+                  @"Sorting", @"Stacking", @"Nesting", @"Tidying", @"Fluffing", @"Burrowing", @"Waddling",
+                  @"Scampering", @"Zooming"];
+    });
+    NSTimeInterval start = turnStart.timeIntervalSince1970;
+    NSInteger index = (NSInteger)start * 7 + (NSInteger)(MAX(0, -turnStart.timeIntervalSinceNow) / 6);
+    return [words[(NSUInteger)labs(index) % words.count] stringByAppendingString:@"…"];
 }
 
 /** Per-session files written by claude-touchbar-hook (<id>.state.json) and the statusline (<id>.status.json). */
@@ -248,22 +586,28 @@ static NSDictionary *readJSON(NSString *path) {
 
 @interface App : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
 @property Critter *stripCritter, *modalCritter;
+@property Confetti *confetti;
 @property NSTouchBar *modal;
 @property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
 @property NSArray<NSArray *> *rollItems;
 @property NSUInteger rollIndex;
 @property Bar *bar;
 @property NSDate *turnStart;
-@property NSString *activityText;
+@property NSString *activityText, *shownSid;
 @property NSArray<NSDictionary *> *sessions;
 @property NSDictionary *chosen, *chosenStats;
 @property NSString *manualSid;
+@property double shownTokens, targetTokens, windowTokens, shownCost, targetCost;
+@property CGFloat swipeDirection;
+@property NSMutableSet<NSString *> *handledEvents;
+@property NSStackView *info, *stats;
 @end
 
 @implementation App
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     self.stripCritter = [Critter new];
+    self.stripCritter.showsRing = YES;
     NSButton *tap = [NSButton buttonWithTitle:@"" target:self action:@selector(pin)];
     tap.bordered = NO;
     tap.transparent = YES;
@@ -296,21 +640,27 @@ static NSDictionary *readJSON(NSString *path) {
 
 - (void)buildModal {
     self.modalCritter = [Critter new];
-    self.thread = label(8, NSFontWeightSemibold, rgb(0xF6B094, 0.9));
-    self.title = label(14, NSFontWeightBold, NSColor.whiteColor);
+    self.confetti = [Confetti new];
+    self.thread = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], rgb(0xF6B094, 0.9));
+    self.title = label([NSFont systemFontOfSize:14 weight:NSFontWeightBold], NSColor.whiteColor);
     [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
-    self.subtitle = label(12, NSFontWeightMedium, dimText());
-    self.modelCaption = label(8, NSFontWeightSemibold, dimText());
-    self.model = label(12, NSFontWeightBold, NSColor.whiteColor);
-    self.context = label(12, NSFontWeightBold, NSColor.whiteColor);
-    self.rollCaption = label(8, NSFontWeightSemibold, dimText());
-    self.rollValue = label(12, NSFontWeightBold, NSColor.whiteColor);
+    self.subtitle = label(numberFont(12, NSFontWeightMedium), dimText());
+    self.modelCaption = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
+    self.model = label([NSFont systemFontOfSize:12 weight:NSFontWeightBold], rgb(0x87BFFF, 1));
+    self.context = label(numberFont(12, NSFontWeightBold), NSColor.whiteColor);
+    self.rollCaption = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
+    self.rollValue = label(numberFont(12, NSFontWeightBold), NSColor.whiteColor);
     [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
     self.bar = [Bar new];
     [self onTap:self.thread do:@selector(cycleSession)];
     [self onTap:self.modalCritter do:@selector(cycleSession)];
     [self onTap:self.title do:@selector(jumpToTerminal)];
     [self onTap:self.subtitle do:@selector(jumpToTerminal)];
+    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
+    self.info.spacing = 12;
+    NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:self action:@selector(swiped:)];
+    swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
+    [self.info addGestureRecognizer:swipe];
     [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
     self.modal = [NSTouchBar new];
@@ -320,30 +670,53 @@ static NSDictionary *readJSON(NSString *path) {
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar *)bar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
     NSTextField *(^caption)(NSString *) = ^(NSString *s) {
-        NSTextField *c = label(8, NSFontWeightSemibold, dimText());
+        NSTextField *c = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
         c.stringValue = s;
         return c;
     };
     NSStackView *ctxRow = [NSStackView stackViewWithViews:@[self.bar, self.context]];
     ctxRow.spacing = 6;
-    NSStackView *stats = [NSStackView stackViewWithViews:@[
+    NSStackView *stats = self.stats = [NSStackView stackViewWithViews:@[
         column(self.modelCaption, self.model), column(caption(@"CONTEXT"), ctxRow),
         column(self.rollCaption, self.rollValue)]];
     stats.spacing = 20;
     [stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.modalCritter, column(self.thread, self.title), self.subtitle, [NSView new], stats]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.modalCritter, self.info, [NSView new], stats]];
     row.spacing = 12;
-    [row setCustomSpacing:18 afterView:self.subtitle];
+    [row setCustomSpacing:18 afterView:self.info];
+
+    NSView *container = [NSView new];
+    for (NSView *v in @[row, self.confetti]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [container addSubview:v];
+        [NSLayoutConstraint activateConstraints:@[
+            [v.leadingAnchor constraintEqualToAnchor:container.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+            [v.topAnchor constraintEqualToAnchor:container.topAnchor], [v.bottomAnchor constraintEqualToAnchor:container.bottomAnchor]]];
+    }
     NSCustomTouchBarItem *full = [[NSCustomTouchBarItem alloc] initWithIdentifier:identifier];
-    full.view = row;
+    full.view = container;
     return full;
 }
 
 - (void)frame {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     for (Critter *c in @[self.stripCritter, self.modalCritter]) {
-        c.t = NSProcessInfo.processInfo.systemUptime;
+        c.t = now;
         c.needsDisplay = YES;
     }
+    [self.confetti stepTo:now];
+    [self rollNumbers];
+}
+
+/** Eases the shown token count and cost toward their latest values, so they count up instead of jumping. */
+- (void)rollNumbers {
+    if (fabs(self.targetTokens - self.shownTokens) < 1 && fabs(self.targetCost - self.shownCost) < 0.005) return;
+    self.shownTokens += (self.targetTokens - self.shownTokens) * 0.15;
+    self.shownCost += (self.targetCost - self.shownCost) * 0.15;
+    if (fabs(self.targetTokens - self.shownTokens) < 1) self.shownTokens = self.targetTokens;
+    if (fabs(self.targetCost - self.shownCost) < 0.005) self.shownCost = self.targetCost;
+    [self showContext];
+    [self showRollItem];
 }
 
 /** Shows the session that most needs attention: one waiting on permission, else the one that acted last. */
@@ -367,100 +740,135 @@ static NSDictionary *readJSON(NSString *path) {
     NSDictionary *stats = chosen[@"sid"] ? readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", chosen[@"sid"]]) : @{};
     self.chosen = chosen;
     self.chosenStats = stats;
+
+    NSColor *hue = sessionHue(chosen[@"sid"] ?: @"");
+    self.stripCritter.hue = self.modalCritter.hue = hue;
+    self.thread.textColor = [hue blendedColorWithFraction:0.45 ofColor:NSColor.whiteColor];
     NSString *name = stats[@"session_name"] ?: [chosen[@"cwd"] lastPathComponent] ?: @"Claude";
     name = name.uppercaseString;
     if (self.manualSid) name = [name stringByAppendingFormat:@"  %lu/%lu", pick + 1, live.count];
     else if (live.count > 1) name = [name stringByAppendingFormat:@"  +%lu", live.count - 1];
     self.thread.stringValue = name;
+
     id turn = chosen[@"turn"];
     self.turnStart = [turn isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[turn doubleValue]] : nil;
-    [self showState:chosen];
-    [self showStats:stats];
+    BOOL sessionChanged = ![chosen[@"sid"] isEqual:self.shownSid];
+    self.shownSid = chosen[@"sid"];
+    if (sessionChanged && self.swipeDirection) {
+        for (NSView *v in @[self.info, self.stats]) slideIn(v, self.swipeDirection * 28, 0);
+        self.swipeDirection = 0;
+    }
+    [self showState:chosen sessionChanged:sessionChanged];
+    [self showStats:stats snap:sessionChanged];
     [self applyMoodOverlays];
     BOOL timed = self.stripCritter.mood == MoodThinking && self.turnStart;
     self.subtitle.stringValue = timed ? [self.activityText stringByAppendingFormat:@" · %.0fs", -self.turnStart.timeIntervalSinceNow]
                                       : self.activityText;
 }
 
-- (void)showState:(NSDictionary *)s {
+- (void)showState:(NSDictionary *)s sessionChanged:(BOOL)sessionChanged {
     NSString *event = s[@"e"] ?: @"";
     double t = [s[@"t"] doubleValue];
-    Mood previous = self.stripCritter.mood;
-
     Mood mood = MoodReady;
-    NSString *title = @"Ready", *sub = @"Waiting for your prompt";
+    NSString *title = @"Ready", *sub = @"Waiting for your prompt", *prop = nil;
     if ([event isEqualToString:@"Notification"]) {
         mood = MoodNeedsYou; title = @"Needs you"; sub = s[@"msg"] ?: @"Claude is asking for permission";
     } else if ([event isEqualToString:@"Stop"] && NSDate.date.timeIntervalSince1970 - t < kDoneHold) {
         mood = MoodDone; title = @"Done!"; sub = @"All finished";
     } else if ([@[@"UserPromptSubmit", @"PreToolUse", @"PostToolUse"] containsObject:event]) {
-        mood = MoodThinking; title = @"Thinking..";
-        sub = activity([event isEqualToString:@"PreToolUse"] ? s[@"tool"] : nil);
+        BOOL tool = [event isEqualToString:@"PreToolUse"];
+        NSArray<NSString *> *doing = activity(tool ? s[@"tool"] : nil, tool && [s[@"cmd"] isKindOfClass:NSString.class] ? s[@"cmd"] : nil);
+        mood = MoodThinking; title = self.turnStart ? workingWord(self.turnStart) : @"Thinking…"; sub = doing[0]; prop = doing[1].length ? doing[1] : nil;
     }
     self.stripCritter.mood = self.modalCritter.mood = mood;
-    self.title.stringValue = title;
+    self.stripCritter.prop = self.modalCritter.prop = prop;
+    if (![self.title.stringValue isEqualToString:title]) {
+        self.title.stringValue = title;
+        if (!sessionChanged) slideIn(self.title, 0, -7);
+    }
+    if (![self.activityText isEqualToString:sub] && !sessionChanged) slideIn(self.subtitle, 0, -7);
     self.activityText = sub;
-    if (mood == MoodNeedsYou && previous != MoodNeedsYou) {
+    [self reactOnceTo:s mood:mood];
+}
+
+/** Pops the bar up for each new permission prompt, and throws confetti when a long turn finishes, once per event. */
+- (void)reactOnceTo:(NSDictionary *)s mood:(Mood)mood {
+    if (mood != MoodNeedsYou && mood != MoodDone) return;
+    if (!self.handledEvents) self.handledEvents = [NSMutableSet new];
+    NSString *key = [NSString stringWithFormat:@"%@:%@", s[@"sid"], s[@"t"]];
+    if ([self.handledEvents containsObject:key]) return;
+    [self.handledEvents addObject:key];
+    if (mood == MoodNeedsYou) {
         [self pin];
         [self buzz];
+        return;
+    }
+    BOOL timed = [s[@"turn"] isKindOfClass:NSNumber.class];
+    if (timed && [s[@"t"] doubleValue] - [s[@"turn"] doubleValue] >= kPartyAfter) {
+        [self pin];
+        [self.confetti burstAt:NSProcessInfo.processInfo.systemUptime];
     }
 }
 
-- (void)showStats:(NSDictionary *)j {
+- (void)showStats:(NSDictionary *)j snap:(BOOL)snap {
     NSString *effort = [j valueForKeyPath:@"effort.level"];
     self.modelCaption.stringValue = effort ? [@"MODEL · " stringByAppendingString:effort.uppercaseString] : @"MODEL";
     self.model.stringValue = [j valueForKeyPath:@"model.display_name"] ?: @"–";
-    self.model.textColor = rgb(0x87BFFF, 1);
-    double used = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
-    double size = [[j valueForKeyPath:@"context_window.context_window_size"] doubleValue];
-    self.context.stringValue = size ? [NSString stringWithFormat:@"%@/%@", tokens(used), tokens(size)] : @"–";
+    self.targetTokens = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
+    self.windowTokens = [[j valueForKeyPath:@"context_window.context_window_size"] doubleValue];
+    self.targetCost = [[j valueForKeyPath:@"cost.total_cost_usd"] doubleValue];
+    if (snap) {
+        self.shownTokens = self.targetTokens;
+        self.shownCost = self.targetCost;
+    }
     double contextPct = [[j valueForKeyPath:@"context_window.used_percentage"] doubleValue];
-    self.bar.fraction = contextPct / 100;
-    self.bar.color = self.context.textColor = ramp(contextPct);
+    self.bar.fraction = self.stripCritter.ring = contextPct / 100;
+    self.bar.color = self.context.textColor = self.stripCritter.ringColor = ramp(contextPct);
     self.bar.needsDisplay = YES;
+    [self showContext];
+
     NSMutableArray<NSArray *> *roll = [NSMutableArray new];
     NSNumber *fiveH = [j valueForKeyPath:@"rate_limits.five_hour.used_percentage"];
-    if (fiveH) [roll addObject:@[@"5H LIMIT", tinted([NSString stringWithFormat:@"%@%%", fiveH], ramp(fiveH.doubleValue))]];
+    BOOL limitMatters = fiveH.doubleValue >= 50;
+    if (limitMatters) [roll addObject:@[@"5H LIMIT", tinted([NSString stringWithFormat:@"%@%%", fiveH], ramp(fiveH.doubleValue))]];
     NSString *reset = countdown([[j valueForKeyPath:@"rate_limits.five_hour.resets_at"] doubleValue]);
-    if (reset) [roll addObject:@[@"5H RESETS IN", tinted(reset, rgb(0xC8C8C8, 1))]];
-    if (j[@"prompt_cache"]) {
-        double left = [[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue] - NSDate.date.timeIntervalSince1970;
+    if (reset && limitMatters) [roll addObject:@[@"5H RESETS IN", tinted(reset, rgb(0xC8C8C8, 1))]];
+    double expires = [[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue];
+    double left = expires - NSDate.date.timeIntervalSince1970;
+    if (j[@"prompt_cache"] && left < 900) {
         NSColor *c = left <= 0 ? rgb(0x8A8A8A, 1) : left < 300 ? ramp(95) : left < 900 ? ramp(80) : ramp(0);
-        [roll addObject:@[@"CACHE", tinted(countdown(left + NSDate.date.timeIntervalSince1970) ?: @"cold", c)]];
+        [roll addObject:@[@"CACHE", tinted(countdown(expires) ?: @"cold", c)]];
     }
     NSNumber *added = [j valueForKeyPath:@"cost.total_lines_added"], *removed = [j valueForKeyPath:@"cost.total_lines_removed"];
-    if (added) {
+    if (added.integerValue || removed.integerValue) {
         NSMutableAttributedString *lines = [tinted([NSString stringWithFormat:@"+%@ ", added], rgb(0x7EE787, 1)) mutableCopy];
         [lines appendAttributedString:tinted([NSString stringWithFormat:@"−%@", removed ?: @0], rgb(0xFF7B72, 1))];
         [roll addObject:@[@"LINES", lines]];
     }
-    NSNumber *cost = [j valueForKeyPath:@"cost.total_cost_usd"];
-    if (cost) [roll addObject:@[@"COST", tinted([NSString stringWithFormat:@"$%.2f", cost.doubleValue], rgb(0xF6C177, 1))]];
+    if ([j valueForKeyPath:@"cost.total_cost_usd"]) [roll addObject:@[@"COST", NSNull.null]];
     self.rollItems = roll;
     [self showRollItem];
+}
+
+- (void)showContext {
+    self.context.stringValue = self.windowTokens
+        ? [NSString stringWithFormat:@"%@/%@", tokens(self.shownTokens), tokens(self.windowTokens)] : @"–";
 }
 
 - (void)showRollItem {
     NSArray *item = self.rollItems.count ? self.rollItems[self.rollIndex % self.rollItems.count] : @[@"", tinted(@"–", dimText())];
     self.rollCaption.stringValue = item[0];
-    self.rollValue.attributedStringValue = item[1];
+    self.rollValue.attributedStringValue = item[1] == NSNull.null
+        ? tinted([NSString stringWithFormat:@"$%.2f", self.shownCost], rgb(0xF6C177, 1)) : item[1];
 }
 
-/** Fades the rotating stat out, swaps in the next one, and fades it back in. */
+/** Ticks the rotating stat to the next one, rising into place like a ticker. */
 - (void)rollStats {
     if (self.rollItems.count < 2) return;
-    NSArray *views = @[self.rollCaption, self.rollValue];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-        ctx.duration = 0.18;
-        for (NSView *v in views) v.animator.alphaValue = 0;
-    } completionHandler:^{
-        self.rollIndex++;
-        [self showRollItem];
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-            ctx.duration = 0.25;
-            for (NSView *v in views) v.animator.alphaValue = 1;
-        }];
-    }];
+    self.rollIndex++;
+    [self showRollItem];
+    slideIn(self.rollCaption, 0, -6);
+    slideIn(self.rollValue, 0, -6);
 }
 
 /** Sweat above 80% context, panic at 90% of the 5h limit, doze after 10 idle minutes, fade when the cache is cold. */
@@ -493,13 +901,24 @@ static NSDictionary *readJSON(NSString *path) {
     [view addGestureRecognizer:tap];
 }
 
-/** Steps through open sessions, newest first, then back to following the most recent one. */
-- (void)cycleSession {
+- (void)cycleSession { [self stepSession:1]; }
+
+/** A horizontal swipe over the status steps sessions: swipe left for the next, right for the previous. */
+- (void)swiped:(NSPanGestureRecognizer *)pan {
+    if (pan.state != NSGestureRecognizerStateEnded) return;
+    CGFloat dx = [pan translationInView:self.info].x;
+    if (fabs(dx) > 24) [self stepSession:dx < 0 ? 1 : -1];
+}
+
+/** Steps through open sessions, newest first; stepping past either end goes back to following the most recent one. */
+- (void)stepSession:(NSInteger)step {
     NSArray *sids = [self.sessions valueForKey:@"sid"];
     if (sids.count < 2) return;
-    NSUInteger at = [sids indexOfObject:self.chosen[@"sid"]];
-    NSUInteger next = at == NSNotFound ? 0 : at + 1;
-    self.manualSid = next < sids.count ? sids[next] : nil;
+    NSInteger at = self.manualSid ? (NSInteger)[sids indexOfObject:self.manualSid] : -1;
+    NSInteger next = at + step;
+    if (!self.manualSid && step < 0) next = sids.count - 1;
+    self.manualSid = next >= 0 && next < (NSInteger)sids.count ? sids[next] : nil;
+    self.swipeDirection = step > 0 ? 1 : -1;
     [self refresh];
 }
 
