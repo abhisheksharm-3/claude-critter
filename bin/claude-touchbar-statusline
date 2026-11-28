@@ -1,0 +1,11 @@
+#!/bin/sh
+# Saves Claude Code's statusline JSON to ~/.claude/touchbar/<session>.status.json, then runs your own statusline command (if one was given) on the same input.
+input=$(cat)
+sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
+if [ -n "$sid" ]; then
+  dir="$HOME/.claude/touchbar"
+  mkdir -p "$dir"
+  printf '%s' "$input" > "$dir/$sid.status.json.tmp" && mv "$dir/$sid.status.json.tmp" "$dir/$sid.status.json"
+fi
+[ $# -gt 0 ] && printf '%s' "$input" | sh -c "$1"
+exit 0

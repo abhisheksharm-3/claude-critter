@@ -1,0 +1,23 @@
+#!/bin/sh
+# Records a Claude Code hook event for the Touch Bar critter in ~/.claude/touchbar/<session>.state.json, and clears the session on SessionEnd.
+dir="$HOME/.claude/touchbar"
+mkdir -p "$dir"
+input=$(cat)
+sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
+[ -n "$sid" ] || exit 0
+file="$dir/$sid.state.json"
+if [ "$(printf '%s' "$input" | jq -r '.hook_event_name')" = SessionEnd ]; then
+  rm -f "$dir/$sid.state.json" "$dir/$sid.status.json"
+  exit 0
+fi
+prev=$(jq -r '.turn // empty' "$file" 2>/dev/null)
+tty=""
+pid=$$
+for _ in 1 2 3 4 5 6; do
+  t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+  case "$t" in ""|"?"|"??") pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' '); [ -n "$pid" ] || break ;; *) tty="/dev/$t"; break ;; esac
+done
+printf '%s' "$input" | jq -c --arg prev "$prev" --arg tty "$tty" --arg term "${TERM_PROGRAM:-}" '{
+  e: .hook_event_name, tool: .tool_name, msg: .message, cwd: .cwd, t: now, tty: $tty, term: $term,
+  turn: (if .hook_event_name == "UserPromptSubmit" then now else ($prev | tonumber? // null) end)
+}' > "$file.tmp" && mv "$file.tmp" "$file"
