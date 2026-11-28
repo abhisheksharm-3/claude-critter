@@ -1,0 +1,38 @@
+#!/bin/sh
+# PermissionRequest hook: offers the prompt on the Touch Bar for up to 30 s and returns Allow or Deny if tapped.
+# Stays silent (so the normal terminal prompt decides) on timeout, on "Terminal", when the agent is not running,
+# or as soon as the session moves on because you answered in the terminal.
+dir="$HOME/.claude/touchbar"
+input=$(cat)
+sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
+[ -n "$sid" ] && pgrep -qx claude-touchbar || exit 0
+mkdir -p "$dir"
+ask="$dir/$sid.ask.json"
+answer="$dir/$sid.answer.json"
+state="$dir/$sid.state.json"
+id="$$.$(date +%s)"
+rm -f "$answer"
+printf '%s' "$input" | jq -c --arg id "$id" '{
+  id: $id, t: now, tool: .tool_name,
+  summary: ((.tool_input.command // .tool_input.file_path // .tool_input.url // .tool_input.pattern // .tool_input.description // "") | tostring | gsub("\\s+"; " ") | .[0:200])
+}' > "$ask" 2>/dev/null || { rm -f "$ask"; exit 0; }
+trap 'rm -f "$ask"' EXIT
+asked=$(jq -r '.t' "$ask")
+i=0
+while [ $i -lt 150 ]; do
+  if [ -f "$answer" ] && [ "$(jq -r '.id' "$answer" 2>/dev/null)" = "$id" ]; then
+    decision=$(jq -r '.decision' "$answer")
+    rm -f "$answer"
+    case "$decision" in
+      allow) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
+      deny) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from the Touch Bar."}}}' ;;
+    esac
+    exit 0
+  fi
+  if [ -f "$state" ] && jq -e --argjson asked "$asked" '.e != "Notification" and .t > $asked' "$state" >/dev/null 2>&1; then
+    exit 0
+  fi
+  sleep 0.2
+  i=$((i + 1))
+done
+exit 0

@@ -16,10 +16,16 @@ Even folded down to one slot it tells you plenty. It holds whatever tool Claude 
 
 | State | When | The critter |
 | --- | --- | --- |
-| **Ready** | Waiting for your prompt | Breathes, blinks, and now and then stretches, yawns, waves or looks up at you |
-| **Noodling…** | Working. The title cycles through 130 words, one per turn, changing every few seconds, above the real activity and elapsed time ("Editing files · 14s") | Walks fast with a tool in hand |
+| **Ready** | Idle. The line underneath trades strange-but-true facts with facts about your own session ("This session holds about 2 copies of The Hobbit") | Breathes, blinks, and now and then stretches, yawns, waves or looks up at you |
+| **Noodling…** | Working. The title picks from 130 words, one per turn, changing every 45 seconds, above the real activity and elapsed time ("Editing files · 14s") | Walks fast with a tool in hand |
 | **Needs you** | A permission prompt is waiting | Hops with a blinking "?". The full bar pops up by itself and the trackpad taps you |
 | **Done!** | The turn finished | Happy eyes and sparkles, then back to Ready |
+
+### Idle facts
+
+Every 15 seconds the idle line switches between an odd fact and one about your session: cost in coffees, lines written, how much of the chat comes from cache, how long you have been at it, or how many Claudes you have open. Tap a fact to open the whole thing across the bar.
+
+Add your own facts, one per line, to `~/.claude/touchbar-facts.txt`. They mix in within a minute, no restart needed.
 
 ### Tools in hand
 
@@ -45,6 +51,20 @@ Model and context are always there. One more slot ticks through what is worth kn
 
 When a turn that took five minutes or more finishes, the bar pops up and throws pixel confetti. Short turns get a quiet "Done!", so the confetti stays special.
 
+### Allow or deny from the Touch Bar
+
+When Claude asks for permission, the bar shows the actual command ("Bash · rm -rf dist && npm run build") with three buttons:
+
+- **Deny**: one tap.
+- **Hold to allow**: fills green while you hold it and approves after 0.7 seconds, so a stray brush of the bar can never approve anything.
+- **Terminal**: steps aside and jumps you to the session to answer there.
+
+The normal terminal prompt still works the whole time. If you answer there, or don't tap within 30 seconds, the bar steps back.
+
+### Seasonal touches
+
+All December the critter wears a Santa hat. Between 1 and 5am it switches to a nightcap and suggests you wrap up.
+
 ## Many sessions
 
 ![A second session asking for permission takes over, then hands back](docs/sessions.gif)
@@ -58,7 +78,16 @@ Every Claude Code session is tracked on its own, with its own critter color, so 
 
 ## Install
 
-You need a MacBook Pro with a Touch Bar, [Claude Code](https://claude.com/claude-code), the Xcode command line tools (`xcode-select --install`) and `jq` (`brew install jq`).
+You need a MacBook Pro with a Touch Bar and [Claude Code](https://claude.com/claude-code).
+
+With Homebrew:
+
+```sh
+brew install abhisheksharm-3/tap/claude-touchbar
+claude-touchbar-setup
+```
+
+Or from source (needs the Xcode command line tools, `xcode-select --install`, and `jq`):
 
 ```sh
 git clone https://github.com/abhisheksharm-3/claude-touchbar.git
@@ -66,13 +95,13 @@ cd claude-touchbar
 ./install.sh
 ```
 
-Then start a new Claude Code session. The installer:
+Then start a new Claude Code session. Setup:
 
-1. Builds the agent into `~/.local/bin/claude-touchbar` and starts it at login with a LaunchAgent.
-2. Adds hooks to `~/.claude/settings.json` that record each session's state in `~/.claude/touchbar/`.
+1. Starts the agent at login with a LaunchAgent.
+2. Adds hooks to `~/.claude/settings.json` that record each session's state in `~/.claude/touchbar/`, plus a permission hook for the Allow and Deny buttons.
 3. Wraps your statusline command, if you have one, so it can save the session stats. Your statusline looks exactly the same. A backup of your settings goes to `settings.json.bak-claude-touchbar`.
 
-Re-running it is safe, and it is how you update after a `git pull`.
+Re-running it is safe. To update, run `brew upgrade claude-touchbar`, or `git pull && ./install.sh`.
 
 ### Give it more room
 
@@ -88,10 +117,11 @@ Or drag Play/Pause out in System Settings → Keyboard → Touch Bar Settings �
 ## Uninstall
 
 ```sh
-./uninstall.sh
+claude-touchbar-setup uninstall && brew uninstall claude-touchbar   # Homebrew
+./uninstall.sh                                                      # from source
 ```
 
-It stops the agent, removes the hooks, and restores your original statusline.
+Either way it stops the agent, removes the hooks, and restores your original statusline.
 
 ## Design
 
@@ -100,6 +130,7 @@ The motion follows Benji's [Family Values](https://benji.org/family-values): sim
 ## How it works
 
 - **Hooks** (`bin/claude-touchbar-hook`) write `<session>.state.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, permission prompts and SessionEnd, including the start of each shell command so builds and tests get the right prop.
+- **The permission hook** (`bin/claude-touchbar-permission`) offers each PermissionRequest on the bar and returns Allow or Deny if you tap. It stays silent, leaving the decision to the normal prompt, when the agent isn't running, after 30 seconds, or once the session moves on.
 - **The statusline wrapper** (`bin/claude-touchbar-statusline`) saves the JSON Claude Code already hands your statusline to `<session>.status.json`, then runs your own command.
 - **The agent** (`src/main.m`, one Objective-C file) reads those files once a second and draws at 30 fps. It uses the private `DFRFoundation` Control Strip API, the same one other Touch Bar tools use, so a future macOS release could break it.
 

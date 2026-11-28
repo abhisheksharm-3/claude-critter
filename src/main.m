@@ -90,7 +90,7 @@ static void slideIn(NSView *view, CGFloat dx, CGFloat dy) {
 @property NSTimeInterval t;
 @property BOOL sweaty, panicked, sleepy, faded, showsRing;
 @property (nonatomic) NSColor *hue;
-@property NSString *prop;
+@property NSString *prop, *hat;
 @property CGFloat ring;
 @property NSColor *ringColor;
 @end
@@ -106,7 +106,7 @@ typedef NS_ENUM(NSInteger, Idle) { IdleNone, IdleStretch, IdleYawn, IdleWave, Id
 
 - (NSSize)intrinsicContentSize { return NSMakeSize(46, 30); }
 
-static const CGFloat kPx = 2, kLeft = 3, kBase = 2.5;
+static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 
 - (void)setMood:(Mood)mood {
     if (mood != _mood) _moodChangedAt = self.t;
@@ -186,6 +186,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2.5;
     _bob = bodyBob;
     [self drawRows:body from:0];
     [self drawFaceAt:t idle:idle];
+    if (self.hat) [self drawHat];
     if (idle == IdleWave) [self drawWaveAt:t];
     if (self.sweaty) [self drawSweatAt:t];
     [NSGraphicsContext restoreGraphicsState];
@@ -251,6 +252,19 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 2.5;
     [path setLineDash:dash count:2 phase:0];
     [(self.ringColor ?: NSColor.whiteColor) setStroke];
     [path stroke];
+}
+
+/** A Santa hat in December, or a striped nightcap in the small hours, perched on the head. */
+- (void)drawHat {
+    BOOL night = [self.hat isEqualToString:@"night"];
+    NSColor *cap = night ? rgb(0x5A6FD6, 1) : rgb(0xE0464E, 1), *stripe = night ? rgb(0x8FA0F0, 1) : cap;
+    NSColor *trim = night ? rgb(0xC9D3FF, 1) : NSColor.whiteColor;
+    [cap setFill];
+    for (CGFloat x = 6; x <= 9; x++) [self pixelAt:x row:-2];
+    for (CGFloat x = 5; x <= 10; x++) { [(((NSInteger)x % 2) ? stripe : cap) setFill]; [self pixelAt:x row:-1]; }
+    [trim setFill];
+    for (CGFloat x = 4; x <= 11; x++) [self pixelAt:x row:0];
+    [self pixelAt:night ? 4 : 11 row:-2];
 }
 
 /** A pale blue drop sliding down the side of the head. */
@@ -488,6 +502,63 @@ enum { kPieces = 90 };
 
 @end
 
+/** Hold this long on "Allow" to approve; shorter touches do nothing, so a stray brush can never approve a command. */
+static const NSTimeInterval kHoldToAllow = 0.7;
+
+/** A button that fires only after being held, filling from left to right while you hold it. */
+@interface HoldButton : NSView
+@property (copy) void (^onHold)(void);
+@property NSString *title;
+- (void)stepTo:(NSTimeInterval)now;
+- (void)reset;
+@end
+
+@implementation HoldButton {
+    NSTimeInterval _pressedAt;
+    CGFloat _progress;
+    BOOL _fired;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) self.allowedTouchTypes = NSTouchTypeMaskDirect;
+    return self;
+}
+
+- (NSSize)intrinsicContentSize { return NSMakeSize(112, 30); }
+
+- (void)reset { _pressedAt = 0; _progress = 0; _fired = NO; self.needsDisplay = YES; }
+
+- (void)touchesBeganWithEvent:(NSEvent *)event { if (!_fired) _pressedAt = NSProcessInfo.processInfo.systemUptime; }
+- (void)touchesEndedWithEvent:(NSEvent *)event { if (!_fired) [self reset]; }
+- (void)touchesCancelledWithEvent:(NSEvent *)event { if (!_fired) [self reset]; }
+
+- (void)stepTo:(NSTimeInterval)now {
+    if (!_pressedAt || _fired) return;
+    _progress = MIN(1, (now - _pressedAt) / kHoldToAllow);
+    self.needsDisplay = YES;
+    if (_progress < 1) return;
+    _fired = YES;
+    if (self.onHold) self.onHold();
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:6 yRadius:6];
+    [rgb(0x1F3B2A, 1) setFill];
+    [shape fill];
+    [NSGraphicsContext saveGraphicsState];
+    [shape addClip];
+    [rgb(0x3FB950, 1) setFill];
+    NSRectFill(NSMakeRect(0, 0, self.bounds.size.width * _progress, self.bounds.size.height));
+    [NSGraphicsContext restoreGraphicsState];
+    NSString *text = _fired ? @"Allowed" : _progress > 0 ? @"Keep holding…" : self.title;
+    NSDictionary *style = @{NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+                            NSForegroundColorAttributeName: NSColor.whiteColor};
+    NSSize size = [text sizeWithAttributes:style];
+    [text drawAtPoint:NSMakePoint((self.bounds.size.width - size.width) / 2, (self.bounds.size.height - size.height) / 2) withAttributes:style];
+}
+
+@end
+
 static NSTextField *label(NSFont *font, NSColor *color) {
     NSTextField *l = [NSTextField labelWithString:@""];
     l.font = font;
@@ -541,7 +612,7 @@ static NSArray<NSString *> *activity(NSString *tool, NSString *cmd) {
     return known[tool] ?: @[[tool hasPrefix:@"mcp__"] ? @"Using tools" : tool, @""];
 }
 
-/** The word on the title while Claude works: one per turn, changing every 6 seconds. */
+/** The word on the title while Claude works: one per turn, changing every 45 seconds. */
 static NSString *workingWord(NSDate *turnStart) {
     static NSArray<NSString *> *words;
     static dispatch_once_t once;
@@ -568,8 +639,72 @@ static NSString *workingWord(NSDate *turnStart) {
                   @"Scampering", @"Zooming"];
     });
     NSTimeInterval start = turnStart.timeIntervalSince1970;
-    NSInteger index = (NSInteger)start * 7 + (NSInteger)(MAX(0, -turnStart.timeIntervalSinceNow) / 6);
+    NSInteger index = (NSInteger)start * 7 + (NSInteger)(MAX(0, -turnStart.timeIntervalSinceNow) / 45);
     return [words[(NSUInteger)labs(index) % words.count] stringByAppendingString:@"…"];
+}
+
+/**
+ * Strange but true, for the idle line: the built-in list plus any lines in ~/.claude/touchbar-facts.txt,
+ * re-read every minute so new facts show up without a restart.
+ */
+static NSString *oddFact(NSUInteger n) {
+    static NSArray<NSString *> *builtIn, *facts;
+    static NSTimeInterval loadedAt;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        builtIn = @[@"Octopuses have three hearts and blue blood.",
+                  @"Wombats poop cubes.",
+                  @"A day on Venus is longer than its year.",
+                  @"Bananas are berries. Strawberries aren't.",
+                  @"Sharks are older than trees.",
+                  @"Oxford University is older than the Aztec Empire.",
+                  @"Cleopatra lived closer to the Moon landing than to the pyramids.",
+                  @"A group of flamingos is called a flamboyance.",
+                  @"Scotland's national animal is the unicorn.",
+                  @"There are more chess games than atoms in the universe.",
+                  @"The Eiffel Tower grows about 15 cm in summer.",
+                  @"Butterflies taste with their feet.",
+                  @"Lightning is about five times hotter than the Sun's surface.",
+                  @"The shortest war in history lasted under an hour.",
+                  @"Koala fingerprints are almost identical to ours.",
+                  @"An ostrich's eye is bigger than its brain.",
+                  @"The Pringles can inventor is buried in one.",
+                  @"A teaspoon of neutron star weighs about a billion tons.",
+                  @"Some turtles breathe through their butts.",
+                  @"Your stomach grows a new lining every few days.",
+                  @"The first computer bug was an actual moth.",
+                  @"The first webcam watched a coffee pot.",
+                  @"JavaScript was written in 10 days. It shows.",
+                  @"Apollo 11's computer had about 4 KB of RAM.",
+                  @"The first 1 GB hard drive weighed over 500 pounds.",
+                  @"Nintendo started in 1889, selling playing cards.",
+                  @"Peanuts aren't nuts. They're beans.",
+                  @"A fluffy cloud can weigh over a million pounds.",
+                  @"Pigeons can tell a Picasso from a Monet.",
+                  @"Rats laugh when you tickle them.",
+                  @"Crows remember faces and hold grudges.",
+                  @"The dot on an i is called a tittle.",
+                  @"Humans glow in the dark, just too faintly to see.",
+                  @"Hawaiian pizza was invented in Canada.",
+                  @"The US Supreme Court has a basketball court upstairs.",
+                  @"Sea otters hold hands so they don't drift apart.",
+                  @"Honey from Egyptian tombs was still edible.",
+                  @"Jupiter could fit every other planet inside it.",
+                  @"Git hosted its own code four days after it was started.",
+                  @"Astronauts say space smells like seared steak."];
+    });
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!facts || now - loadedAt > 60) {
+        loadedAt = now;
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".claude/touchbar-facts.txt"];
+        NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        NSPredicate *real = [NSPredicate predicateWithFormat:@"length > 0 AND NOT SELF BEGINSWITH '#'"];
+        NSMutableArray *lines = [NSMutableArray new];
+        for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
+            [lines addObject:[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]];
+        facts = [builtIn arrayByAddingObjectsFromArray:[lines filteredArrayUsingPredicate:real]];
+    }
+    return facts[(n * 17) % facts.count];
 }
 
 /** Per-session files written by claude-touchbar-hook (<id>.state.json) and the statusline (<id>.status.json). */
@@ -600,7 +735,11 @@ static NSDictionary *readJSON(NSString *path) {
 @property double shownTokens, targetTokens, windowTokens, shownCost, targetCost;
 @property CGFloat swipeDirection;
 @property NSMutableSet<NSString *> *handledEvents;
-@property NSStackView *info, *stats;
+@property NSStackView *info, *stats, *askControls;
+@property HoldButton *allow;
+@property NSDictionary *ask;
+@property NSString *expandedLine;
+@property NSDate *expandedUntil;
 @end
 
 @implementation App
@@ -631,6 +770,7 @@ static NSDictionary *readJSON(NSString *path) {
     if (!setPresence) { NSLog(@"DFRFoundation control strip API unavailable"); exit(1); }
     setPresence(kItemID, YES);
 
+    self.handledEvents = [NSMutableSet new];
     [self buildModal];
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) { [self frame]; }];
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { [self refresh]; }];
@@ -645,6 +785,9 @@ static NSDictionary *readJSON(NSString *path) {
     self.title = label([NSFont systemFontOfSize:14 weight:NSFontWeightBold], NSColor.whiteColor);
     [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
     self.subtitle = label(numberFont(12, NSFontWeightMedium), dimText());
+    self.subtitle.usesSingleLineMode = NO;
+    self.subtitle.lineBreakMode = NSLineBreakByWordWrapping;
+    self.subtitle.cell.truncatesLastVisibleLine = YES;
     self.modelCaption = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
     self.model = label([NSFont systemFontOfSize:12 weight:NSFontWeightBold], rgb(0x87BFFF, 1));
     self.context = label(numberFont(12, NSFontWeightBold), NSColor.whiteColor);
@@ -655,7 +798,7 @@ static NSDictionary *readJSON(NSString *path) {
     [self onTap:self.thread do:@selector(cycleSession)];
     [self onTap:self.modalCritter do:@selector(cycleSession)];
     [self onTap:self.title do:@selector(jumpToTerminal)];
-    [self onTap:self.subtitle do:@selector(jumpToTerminal)];
+    [self onTap:self.subtitle do:@selector(subtitleTapped)];
     self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
     self.info.spacing = 12;
     NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:self action:@selector(swiped:)];
@@ -663,9 +806,41 @@ static NSDictionary *readJSON(NSString *path) {
     [self.info addGestureRecognizer:swipe];
     [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self buildAskControls];
     self.modal = [NSTouchBar new];
     self.modal.delegate = self;
     self.modal.defaultItemIdentifiers = @[@"full"];
+}
+
+/** Deny, hold-to-allow, and Terminal (leave it to the normal prompt), shown in place of the stats while a prompt waits. */
+- (void)buildAskControls {
+    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:self action:@selector(denyAsk)];
+    deny.bezelColor = rgb(0x8E2B2B, 1);
+    NSButton *terminal = [NSButton buttonWithTitle:@"Terminal" target:self action:@selector(skipAsk)];
+    self.allow = [HoldButton new];
+    self.allow.title = @"Hold to allow";
+    __weak App *weakSelf = self;
+    self.allow.onHold = ^{ [weakSelf answerAsk:@"allow"]; };
+    self.askControls = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
+    self.askControls.spacing = 8;
+    self.askControls.hidden = YES;
+}
+
+- (void)denyAsk { [self answerAsk:@"deny"]; }
+
+- (void)skipAsk {
+    [self answerAsk:@"skip"];
+    [self jumpToTerminal];
+}
+
+/** Hands the decision to the waiting PermissionRequest hook; "skip" makes it step aside for the terminal prompt. */
+- (void)answerAsk:(NSString *)decision {
+    NSDictionary *ask = self.ask;
+    if (!ask[@"id"] || !self.chosen[@"sid"]) return;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"id": ask[@"id"], @"decision": decision} options:0 error:nil];
+    [json writeToFile:[sessionDir() stringByAppendingFormat:@"/%@.answer.json", self.chosen[@"sid"]] atomically:YES];
+    [self.handledEvents addObject:[@"answered:" stringByAppendingString:ask[@"id"]]];
+    [self refresh];
 }
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar *)bar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
@@ -681,7 +856,7 @@ static NSDictionary *readJSON(NSString *path) {
         column(self.rollCaption, self.rollValue)]];
     stats.spacing = 20;
     [stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.modalCritter, self.info, [NSView new], stats]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.modalCritter, self.info, [NSView new], stats, self.askControls]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
 
@@ -705,6 +880,7 @@ static NSDictionary *readJSON(NSString *path) {
         c.needsDisplay = YES;
     }
     [self.confetti stepTo:now];
+    [self.allow stepTo:now];
     [self rollNumbers];
 }
 
@@ -728,13 +904,17 @@ static NSDictionary *readJSON(NSString *path) {
         NSMutableDictionary *s = [readJSON([sessionDir() stringByAppendingPathComponent:name]) mutableCopy];
         if (now - [s[@"t"] doubleValue] > kStale) continue;
         s[@"sid"] = [name stringByReplacingOccurrencesOfString:@".state.json" withString:@""];
+        NSDictionary *ask = readJSON([sessionDir() stringByAppendingFormat:@"/%@.ask.json", s[@"sid"]]);
+        BOOL answered = [self.handledEvents containsObject:[@"answered:" stringByAppendingString:ask[@"id"] ?: @""]];
+        BOOL movedOn = ![s[@"e"] isEqual:@"Notification"] && [s[@"t"] doubleValue] > [ask[@"t"] doubleValue];
+        if (ask[@"id"] && !answered && !movedOn && now - [ask[@"t"] doubleValue] < 45) s[@"ask"] = ask;
         [live addObject:s];
     }
     [live sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [b[@"t"] compare:a[@"t"]]; }];
     self.sessions = live;
     NSUInteger manual = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return [s[@"sid"] isEqual:self.manualSid]; }];
     if (manual == NSNotFound) self.manualSid = nil;
-    NSUInteger waiting = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return [s[@"e"] isEqual:@"Notification"]; }];
+    NSUInteger waiting = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return s[@"ask"] || [s[@"e"] isEqual:@"Notification"]; }];
     NSUInteger pick = waiting != NSNotFound ? waiting : manual != NSNotFound ? manual : 0;
     NSDictionary *chosen = live.count ? live[pick] : @{};
     NSDictionary *stats = chosen[@"sid"] ? readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", chosen[@"sid"]]) : @{};
@@ -761,17 +941,24 @@ static NSDictionary *readJSON(NSString *path) {
     [self showState:chosen sessionChanged:sessionChanged];
     [self showStats:stats snap:sessionChanged];
     [self applyMoodOverlays];
+    [self applySeason];
     BOOL timed = self.stripCritter.mood == MoodThinking && self.turnStart;
-    self.subtitle.stringValue = timed ? [self.activityText stringByAppendingFormat:@" · %.0fs", -self.turnStart.timeIntervalSinceNow]
-                                      : self.activityText;
+    [self showSubtitle:timed ? [self.activityText stringByAppendingFormat:@" · %.0fs", -self.turnStart.timeIntervalSinceNow]
+                            : self.activityText];
 }
 
 - (void)showState:(NSDictionary *)s sessionChanged:(BOOL)sessionChanged {
     NSString *event = s[@"e"] ?: @"";
     double t = [s[@"t"] doubleValue];
     Mood mood = MoodReady;
-    NSString *title = @"Ready", *sub = @"Waiting for your prompt", *prop = nil;
-    if ([event isEqualToString:@"Notification"]) {
+    if (self.expandedLine && self.expandedUntil.timeIntervalSinceNow < 0) self.expandedLine = nil;
+    NSString *title = @"Ready", *sub = self.expandedLine ?: [self idleLine], *prop = nil;
+    NSDictionary *ask = s[@"ask"];
+    if (ask) {
+        mood = MoodNeedsYou; title = @"Needs you";
+        NSString *summary = [ask[@"summary"] length] ? ask[@"summary"] : @"wants permission";
+        sub = [NSString stringWithFormat:@"%@ · %@", ask[@"tool"] ?: @"Tool", summary];
+    } else if ([event isEqualToString:@"Notification"]) {
         mood = MoodNeedsYou; title = @"Needs you"; sub = s[@"msg"] ?: @"Claude is asking for permission";
     } else if ([event isEqualToString:@"Stop"] && NSDate.date.timeIntervalSince1970 - t < kDoneHold) {
         mood = MoodDone; title = @"Done!"; sub = @"All finished";
@@ -788,14 +975,18 @@ static NSDictionary *readJSON(NSString *path) {
     }
     if (![self.activityText isEqualToString:sub] && !sessionChanged) slideIn(self.subtitle, 0, -7);
     self.activityText = sub;
+    if (![ask[@"id"] isEqual:self.ask[@"id"]]) [self.allow reset];
+    self.ask = ask;
+    self.askControls.hidden = !ask;
+    if (mood != MoodReady) self.expandedLine = nil;
+    self.stats.hidden = ask || self.expandedLine;
     [self reactOnceTo:s mood:mood];
 }
 
 /** Pops the bar up for each new permission prompt, and throws confetti when a long turn finishes, once per event. */
 - (void)reactOnceTo:(NSDictionary *)s mood:(Mood)mood {
     if (mood != MoodNeedsYou && mood != MoodDone) return;
-    if (!self.handledEvents) self.handledEvents = [NSMutableSet new];
-    NSString *key = [NSString stringWithFormat:@"%@:%@", s[@"sid"], s[@"t"]];
+    NSString *key = s[@"ask"] ? [@"ask:" stringByAppendingString:s[@"ask"][@"id"]] : [NSString stringWithFormat:@"%@:%@", s[@"sid"], s[@"t"]];
     if ([self.handledEvents containsObject:key]) return;
     [self.handledEvents addObject:key];
     if (mood == MoodNeedsYou) {
@@ -884,6 +1075,65 @@ static NSDictionary *readJSON(NSString *path) {
         c.sleepy = c.mood == MoodReady && idle > 600;
         c.faded = c.mood == MoodReady && cold;
     }
+}
+
+/**
+ * What the critter says while idle: every 15 seconds it alternates a strange-but-true fact with a fact
+ * about this session's real usage. Between 1 and 5am every third line nudges you toward bed.
+ */
+- (NSString *)idleLine {
+    NSUInteger slot = (NSUInteger)(NSDate.date.timeIntervalSince1970 / 15);
+    NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
+    if (hour >= 1 && hour < 5 && slot % 3 == 0) return @"It's late. Wrap up and get some sleep?";
+    if (slot % 2 == 0) return oddFact(slot / 2);
+    NSArray<NSString *> *usage = [self usageFacts];
+    return usage.count ? usage[(slot / 2) % usage.count] : oddFact(slot / 2 + 7);
+}
+
+/** Facts drawn from the shown session's real numbers; only the ones the statusline actually reports. */
+- (NSArray<NSString *> *)usageFacts {
+    NSDictionary *j = self.chosenStats;
+    NSMutableArray<NSString *> *facts = [NSMutableArray new];
+    double tokens = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
+    if (tokens >= 150000) [facts addObject:[NSString stringWithFormat:@"This session holds about %.0f copies of The Hobbit.", tokens / 125000]];
+    double cost = [[j valueForKeyPath:@"cost.total_cost_usd"] doubleValue];
+    if (cost >= 4) [facts addObject:[NSString stringWithFormat:@"$%.2f so far. That's about %.0f coffees.", cost, floor(cost / 4)]];
+    NSInteger added = [[j valueForKeyPath:@"cost.total_lines_added"] integerValue];
+    NSInteger removed = [[j valueForKeyPath:@"cost.total_lines_removed"] integerValue];
+    if (added + removed > 0) [facts addObject:[NSString stringWithFormat:@"Claude wrote %ld lines and deleted %ld here.", (long)added, (long)removed]];
+    double hits = [[j valueForKeyPath:@"prompt_cache.hit_ratio"] doubleValue];
+    if (hits > 0.5) [facts addObject:[NSString stringWithFormat:@"%.0f%% of this chat is reheated from cache.", hits * 100]];
+    double minutes = [[j valueForKeyPath:@"cost.total_duration_ms"] doubleValue] / 60000;
+    if (minutes >= 60) [facts addObject:[NSString stringWithFormat:@"You two have been at it for %.0fh %.0fm.", floor(minutes / 60), fmod(minutes, 60)]];
+    if (self.sessions.count >= 3) [facts addObject:[NSString stringWithFormat:@"%lu Claudes open at once. Who's watching who?", self.sessions.count]];
+    return facts;
+}
+
+/** Long lines wrap onto two lines in smaller type; an opened fact gets the stats' room too. */
+- (void)showSubtitle:(NSString *)text {
+    BOOL wraps = text.length > 40;
+    self.subtitle.font = numberFont(wraps ? 10 : 12, NSFontWeightMedium);
+    self.subtitle.maximumNumberOfLines = wraps ? 2 : 1;
+    self.subtitle.preferredMaxLayoutWidth = self.expandedLine ? 720 : 250;
+    self.subtitle.stringValue = text;
+}
+
+/** Tapping the line while idle opens the whole fact for 8 seconds (tap again to close); otherwise it jumps to the terminal. */
+- (void)subtitleTapped {
+    if (self.stripCritter.mood != MoodReady) { [self jumpToTerminal]; return; }
+    BOOL open = self.expandedLine != nil;
+    self.expandedLine = open ? nil : self.activityText;
+    self.expandedUntil = [NSDate dateWithTimeIntervalSinceNow:8];
+    if (!open) slideIn(self.subtitle, 0, -7);
+    [self refresh];
+}
+
+/** Rare touches by calendar and clock: a Santa hat all December, a nightcap and a gentle nudge between 1 and 5am. */
+- (void)applySeason {
+    NSDateComponents *now = [NSCalendar.currentCalendar components:NSCalendarUnitMonth | NSCalendarUnitHour fromDate:NSDate.date];
+    BOOL late = now.hour >= 1 && now.hour < 5;
+    NSString *hat = late ? @"night" : now.month == 12 ? @"santa" : nil;
+    self.stripCritter.hat = self.modalCritter.hat = hat;
 }
 
 /** Three short trackpad taps; macOS only plays them while a finger rests on the trackpad. */
