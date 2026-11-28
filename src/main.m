@@ -20,6 +20,7 @@ static const NSTimeInterval kPartyAfter = 300;
 @end
 @interface NSTouchBar (Private)
 + (void)presentSystemModalTouchBar:(NSTouchBar *)bar systemTrayItemIdentifier:(NSString *)identifier;
++ (void)minimizeSystemModalTouchBar:(NSTouchBar *)bar;
 @end
 
 typedef NS_ENUM(NSInteger, Mood) { MoodReady, MoodThinking, MoodNeedsYou, MoodDone };
@@ -866,6 +867,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
 @property CGFloat swipeDirection;
 @property NSMutableSet<NSString *> *handledEvents;
 @property Mood mood;
+@property BOOL pinned;
 @end
 
 @implementation App
@@ -894,7 +896,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
 - (void)setUpTouchBar {
     self.stripCritter = [Critter new];
     self.stripCritter.showsRing = YES;
-    NSButton *tap = [NSButton buttonWithTitle:@"" target:self action:@selector(pin)];
+    NSButton *tap = [NSButton buttonWithTitle:@"" target:self action:@selector(toggleBar)];
     tap.bordered = NO;
     tap.transparent = YES;
     NSView *stripView = [NSView new];
@@ -919,6 +921,15 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     item.view = stripView;
     [NSTouchBarItem addSystemTrayItem:item];
     setPresence(kItemID, YES);
+
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"pinBar": @YES}];
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"pinBar"]) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self pin]; });
+    NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification])
+        [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if (self.pinned) [self pin];
+        }];
 }
 
 /** A small critter in the menu bar; clicking it drops down the same status as a card. */
@@ -1321,8 +1332,18 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     }
 }
 
+/** Keeps the full critter bar up, bringing it back after wake, until you tap the Control Strip critter or its ✕. */
 - (void)pin {
-    if (self.stripCritter.window) [NSTouchBar presentSystemModalTouchBar:self.modal systemTrayItemIdentifier:kItemID];
+    if (!self.stripCritter.window && !self.pinned) return;
+    [NSTouchBar presentSystemModalTouchBar:self.modal systemTrayItemIdentifier:kItemID];
+    self.pinned = YES;
+}
+
+/** The Control Strip critter swaps between the critter bar and the current app's own Touch Bar. */
+- (void)toggleBar {
+    if (!self.pinned) { [self pin]; return; }
+    [NSTouchBar minimizeSystemModalTouchBar:self.modal];
+    self.pinned = NO;
 }
 
 @end

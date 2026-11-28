@@ -20,6 +20,8 @@ defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gu
 
 ![The critter in the Control Strip with its context ring](docs/strip.gif)
 
+The full critter bar stays pinned: it comes up at login and after your Mac wakes, in every app. Tap the critter in the Control Strip to switch to the current app's own Touch Bar buttons, and tap it again to bring the critter bar back. To have it appear only when you tap or when Claude needs you, run `defaults write claude-critter pinBar -bool NO`.
+
 Even folded down to one slot it tells you plenty. It holds whatever tool Claude is using, and a thin ring around it fills with the session's context, going from mint to gold, orange and red as it fills up.
 
 ## What it shows
