@@ -1,13 +1,13 @@
 /**
  * Puts an animated pixel critter in the Touch Bar Control Strip, in every app, showing what Claude Code is doing.
- * State comes from hooks (~/.claude/touchbar/<session>.state.json), stats from the statusline (<session>.status.json).
+ * State comes from hooks (~/.claude/critter/<session>.state.json), stats from the statusline (<session>.status.json).
  * Tapping the critter pins a full-width view; a permission prompt or a long run finishing pins it on its own.
  */
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 
-static NSString *const kItemID = @"com.github.claude-touchbar";
+static NSString *const kItemID = @"com.github.claude-critter";
 
 /** Seconds "Done!" stays up before falling back to "Ready". */
 static const NSTimeInterval kDoneHold = 12;
@@ -652,7 +652,7 @@ static NSString *workingWord(NSDate *turnStart) {
 }
 
 /**
- * Strange but true, for the idle line: the built-in list plus any lines in ~/.claude/touchbar-facts.txt,
+ * Strange but true, for the idle line: the built-in list plus any lines in ~/.claude/critter-facts.txt,
  * re-read every minute so new facts show up without a restart.
  */
 static NSString *oddFact(NSUInteger n) {
@@ -704,7 +704,7 @@ static NSString *oddFact(NSUInteger n) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (!facts || now - loadedAt > 60) {
         loadedAt = now;
-        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".claude/touchbar-facts.txt"];
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".claude/critter-facts.txt"];
         NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
         NSPredicate *real = [NSPredicate predicateWithFormat:@"length > 0 AND NOT SELF BEGINSWITH '#'"];
         NSMutableArray *lines = [NSMutableArray new];
@@ -715,8 +715,8 @@ static NSString *oddFact(NSUInteger n) {
     return facts[(n * 17) % facts.count];
 }
 
-/** Per-session files written by claude-touchbar-hook (<id>.state.json) and the statusline (<id>.status.json). */
-static NSString *sessionDir(void) { return [NSHomeDirectory() stringByAppendingPathComponent:@".claude/touchbar"]; }
+/** Per-session files written by claude-critter-hook (<id>.state.json) and the statusline (<id>.status.json). */
+static NSString *sessionDir(void) { return [NSHomeDirectory() stringByAppendingPathComponent:@".claude/critter"]; }
 
 /** Sessions with no hook event for this long are treated as closed. */
 static const NSTimeInterval kStale = 12 * 3600;

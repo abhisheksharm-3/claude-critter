@@ -4,10 +4,10 @@
 # with no chaining (; & | backticks $( )). Anything longer, or any file edit, gets Deny or Terminal only.
 # Stays silent (so the normal terminal prompt decides) on timeout, on "Terminal", when the agent is not running,
 # or as soon as the session moves on because you answered in the terminal.
-dir="$HOME/.claude/touchbar"
+dir="$HOME/.claude/critter"
 input=$(cat)
 sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
-[ -n "$sid" ] && pgrep -qx claude-touchbar || exit 0
+[ -n "$sid" ] && pgrep -qx claude-critter || exit 0
 mkdir -p "$dir"
 ask="$dir/$sid.ask.json"
 answer="$dir/$sid.answer.json"

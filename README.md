@@ -1,4 +1,4 @@
-# claude-touchbar
+# claude-critter
 
 A tiny pixel critter that lives in your Mac's menu bar and your MacBook's Touch Bar and shows what Claude Code is doing, in every app, without switching windows.
 
@@ -13,7 +13,7 @@ It sits in the Control Strip, so it stays put whether you are in a browser, Figm
 No Touch Bar? The same critter lives in your menu bar, with the same props, moods and hats. Click it for a card with everything the Touch Bar shows: status, stats, Allow and Deny, facts, and session switching (click the thread name or drag across the status). On a Touch Bar Mac you get both. To hide the menu bar critter:
 
 ```sh
-defaults write claude-touchbar hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-touchbar
+defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter
 ```
 
 ## In the Control Strip
@@ -35,7 +35,7 @@ Even folded down to one slot it tells you plenty. It holds whatever tool Claude 
 
 Every 15 seconds the idle line switches between an odd fact and one about your session: cost in coffees, lines written, how much of the chat comes from cache, how long you have been at it, or how many Claudes you have open. Tap a fact to open the whole thing across the bar.
 
-Add your own facts, one per line, to `~/.claude/touchbar-facts.txt`. They mix in within a minute, no restart needed.
+Add your own facts, one per line, to `~/.claude/critter-facts.txt`. They mix in within a minute, no restart needed.
 
 ### Tools in hand
 
@@ -93,25 +93,25 @@ You need a Mac and [Claude Code](https://claude.com/claude-code). The Touch Bar 
 With Homebrew:
 
 ```sh
-brew install abhisheksharm-3/tap/claude-touchbar
-claude-touchbar-setup
+brew install abhisheksharm-3/tap/claude-critter
+claude-critter-setup
 ```
 
 Or from source (needs the Xcode command line tools, `xcode-select --install`, and `jq`):
 
 ```sh
-git clone https://github.com/abhisheksharm-3/claude-touchbar.git
-cd claude-touchbar
+git clone https://github.com/abhisheksharm-3/claude-critter.git
+cd claude-critter
 ./install.sh
 ```
 
 Then start a new Claude Code session. Setup:
 
 1. Starts the agent at login with a LaunchAgent.
-2. Adds hooks to `~/.claude/settings.json` that record each session's state in `~/.claude/touchbar/`, plus a permission hook for the Allow and Deny buttons.
-3. Wraps your statusline command, if you have one, so it can save the session stats. Your statusline looks exactly the same. A backup of your settings goes to `settings.json.bak-claude-touchbar`.
+2. Adds hooks to `~/.claude/settings.json` that record each session's state in `~/.claude/critter/`, plus a permission hook for the Allow and Deny buttons.
+3. Wraps your statusline command, if you have one, so it can save the session stats. Your statusline looks exactly the same. A backup of your settings goes to `settings.json.bak-claude-critter`.
 
-Re-running it is safe. To update, run `brew upgrade claude-touchbar`, or `git pull && ./install.sh`.
+Re-running it is safe. To update, run `brew upgrade claude-critter`, or `git pull && ./install.sh`.
 
 ### Give it more room
 
@@ -127,7 +127,7 @@ Or drag Play/Pause out in System Settings → Keyboard → Touch Bar Settings �
 ## Uninstall
 
 ```sh
-claude-touchbar-setup uninstall && brew uninstall claude-touchbar   # Homebrew
+claude-critter-setup uninstall && brew uninstall claude-critter   # Homebrew
 ./uninstall.sh                                                      # from source
 ```
 
@@ -139,9 +139,9 @@ The motion follows Benji's [Family Values](https://benji.org/family-values): sim
 
 ## How it works
 
-- **Hooks** (`bin/claude-touchbar-hook`) write `<session>.state.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, permission prompts and SessionEnd, including the start of each shell command so builds and tests get the right prop.
-- **The permission hook** (`bin/claude-touchbar-permission`) offers each PermissionRequest on the bar and returns Allow or Deny if you tap. It stays silent, leaving the decision to the normal prompt, when the agent isn't running, after 30 seconds, or once the session moves on.
-- **The statusline wrapper** (`bin/claude-touchbar-statusline`) saves the JSON Claude Code already hands your statusline to `<session>.status.json`, then runs your own command.
+- **Hooks** (`bin/claude-critter-hook`) write `<session>.state.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, permission prompts and SessionEnd, including the start of each shell command so builds and tests get the right prop.
+- **The permission hook** (`bin/claude-critter-permission`) offers each PermissionRequest on the bar and returns Allow or Deny if you tap. It stays silent, leaving the decision to the normal prompt, when the agent isn't running, after 30 seconds, or once the session moves on.
+- **The statusline wrapper** (`bin/claude-critter-statusline`) saves the JSON Claude Code already hands your statusline to `<session>.status.json`, then runs your own command.
 - **The agent** (`src/main.m`, one Objective-C file) reads those files once a second and draws at 30 fps. It uses the private `DFRFoundation` Control Strip API, the same one other Touch Bar tools use, so a future macOS release could break it.
 
 Everything stays on your machine. Nothing is sent anywhere.

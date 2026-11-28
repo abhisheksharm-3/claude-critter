@@ -1,6 +1,6 @@
 #!/bin/sh
-# Records a Claude Code hook event for the Touch Bar critter in ~/.claude/touchbar/<session>.state.json, and clears the session on SessionEnd.
-dir="$HOME/.claude/touchbar"
+# Records a Claude Code hook event for the Touch Bar critter in ~/.claude/critter/<session>.state.json, and clears the session on SessionEnd.
+dir="$HOME/.claude/critter"
 mkdir -p "$dir"
 input=$(cat)
 sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
