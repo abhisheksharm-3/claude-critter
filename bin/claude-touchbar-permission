@@ -1,5 +1,7 @@
 #!/bin/sh
 # PermissionRequest hook: offers the prompt on the Touch Bar for up to 30 s and returns Allow or Deny if tapped.
+# Allow is only offered for requests shown in full: a Bash command, URL or search under 70 characters on one line,
+# with no chaining (; & | backticks $( )). Anything longer, or any file edit, gets Deny or Terminal only.
 # Stays silent (so the normal terminal prompt decides) on timeout, on "Terminal", when the agent is not running,
 # or as soon as the session moves on because you answered in the terminal.
 dir="$HOME/.claude/touchbar"
@@ -12,10 +14,14 @@ answer="$dir/$sid.answer.json"
 state="$dir/$sid.state.json"
 id="$$.$(date +%s)"
 rm -f "$answer"
-printf '%s' "$input" | jq -c --arg id "$id" '{
-  id: $id, t: now, tool: .tool_name,
-  summary: ((.tool_input.command // .tool_input.file_path // .tool_input.url // .tool_input.pattern // .tool_input.description // "") | tostring | gsub("\\s+"; " ") | .[0:200])
-}' > "$ask" 2>/dev/null || { rm -f "$ask"; exit 0; }
+printf '%s' "$input" | jq -c --arg id "$id" '
+  ((.tool_input.command // .tool_input.url // .tool_input.query // .tool_input.file_path // .tool_input.pattern // .tool_input.description // "") | tostring) as $raw
+  | {
+      id: $id, t: now, tool: .tool_name,
+      summary: ($raw | gsub("\\s+"; " ") | .[0:200]),
+      allowable: ((.tool_name | IN("Bash", "WebFetch", "WebSearch")) and ($raw | length) > 0 and ($raw | length) <= 70
+                  and ($raw | test("[\\n\\r;&|`]|\\$\\(") | not))
+    }' > "$ask" 2>/dev/null || { rm -f "$ask"; exit 0; }
 trap 'rm -f "$ask"' EXIT
 asked=$(jq -r '.t' "$ask")
 i=0
@@ -24,7 +30,7 @@ while [ $i -lt 150 ]; do
     decision=$(jq -r '.decision' "$answer")
     rm -f "$answer"
     case "$decision" in
-      allow) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
+      allow) [ "$(jq -r '.allowable' "$ask")" = true ] && echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
       deny) echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from the Touch Bar."}}}' ;;
     esac
     exit 0

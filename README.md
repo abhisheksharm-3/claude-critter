@@ -56,7 +56,7 @@ When a turn that took five minutes or more finishes, the bar pops up and throws 
 When Claude asks for permission, the bar shows the actual command ("Bash · rm -rf dist && npm run build") with three buttons:
 
 - **Deny**: one tap.
-- **Hold to allow**: fills green while you hold it and approves after 0.7 seconds, so a stray brush of the bar can never approve anything.
+- **Hold to allow**: fills green while you hold it and approves after 0.7 seconds, so a stray brush of the bar can never approve anything. It only appears when the whole request fits on screen: a single command, URL or search under 70 characters, with no `;`, `&&`, `|`, backticks or `$( )`. Longer or chained commands and file edits get Deny and Terminal only, so you never approve something you couldn't read.
 - **Terminal**: steps aside and jumps you to the session to answer there.
 
 The normal terminal prompt still works the whole time. If you answer there, or don't tap within 30 seconds, the bar steps back.

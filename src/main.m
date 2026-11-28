@@ -542,6 +542,7 @@ static const NSTimeInterval kHoldToAllow = 0.7;
 }
 
 - (void)drawRect:(NSRect)dirty {
+    if (self.hidden) return;
     NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:6 yRadius:6];
     [rgb(0x1F3B2A, 1) setFill];
     [shape fill];
@@ -957,7 +958,8 @@ static NSDictionary *readJSON(NSString *path) {
     if (ask) {
         mood = MoodNeedsYou; title = @"Needs you";
         NSString *summary = [ask[@"summary"] length] ? ask[@"summary"] : @"wants permission";
-        sub = [NSString stringWithFormat:@"%@ · %@", ask[@"tool"] ?: @"Tool", summary];
+        BOOL allowable = [ask[@"allowable"] boolValue];
+        sub = [NSString stringWithFormat:@"%@%@ · %@", allowable ? @"" : @"Review in terminal · ", ask[@"tool"] ?: @"Tool", summary];
     } else if ([event isEqualToString:@"Notification"]) {
         mood = MoodNeedsYou; title = @"Needs you"; sub = s[@"msg"] ?: @"Claude is asking for permission";
     } else if ([event isEqualToString:@"Stop"] && NSDate.date.timeIntervalSince1970 - t < kDoneHold) {
@@ -978,6 +980,7 @@ static NSDictionary *readJSON(NSString *path) {
     if (![ask[@"id"] isEqual:self.ask[@"id"]]) [self.allow reset];
     self.ask = ask;
     self.askControls.hidden = !ask;
+    self.allow.hidden = ![ask[@"allowable"] boolValue];
     if (mood != MoodReady) self.expandedLine = nil;
     self.stats.hidden = ask || self.expandedLine;
     [self reactOnceTo:s mood:mood];
