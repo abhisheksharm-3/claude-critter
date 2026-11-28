@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 BIN="$HOME/.local/bin"
-[ "$(uname)" = Darwin ] || { echo "claude-touchbar needs macOS on a MacBook Pro with a Touch Bar." >&2; exit 1; }
+[ "$(uname)" = Darwin ] || { echo "claude-touchbar needs macOS." >&2; exit 1; }
 command -v clang >/dev/null || { echo "clang not found. Install the Xcode command line tools: xcode-select --install" >&2; exit 1; }
 mkdir -p "$BIN"
 echo "Building..."

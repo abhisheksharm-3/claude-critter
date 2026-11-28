@@ -93,6 +93,8 @@ static void slideIn(NSView *view, CGFloat dx, CGFloat dy) {
 @property NSString *prop, *hat;
 @property CGFloat ring;
 @property NSColor *ringColor;
+@property CGFloat scale;
+@property BOOL clickThrough;
 @end
 
 typedef NS_ENUM(NSInteger, Idle) { IdleNone, IdleStretch, IdleYawn, IdleWave, IdleLookUp };
@@ -104,7 +106,9 @@ typedef NS_ENUM(NSInteger, Idle) { IdleNone, IdleStretch, IdleYawn, IdleWave, Id
     NSDictionary<NSString *, NSColor *> *_palette;
 }
 
-- (NSSize)intrinsicContentSize { return NSMakeSize(46, 30); }
+- (NSSize)intrinsicContentSize { CGFloat k = self.scale ?: 1; return NSMakeSize(46 * k, 30 * k); }
+
+- (NSView *)hitTest:(NSPoint)point { return self.clickThrough ? nil : [super hitTest:point]; }
 
 static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 
@@ -159,6 +163,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     CGFloat idlePhase = sin(M_PI * MIN(1, fmod(t, 25) / 1.8));
 
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    if (self.scale && self.scale != 1) CGContextScaleCTM(ctx, self.scale, self.scale);
     CGContextSetAlpha(ctx, self.faded ? 0.5 : 1);
     [self drawGlowAt:t];
     if (self.showsRing) [self drawRing];
@@ -531,6 +536,8 @@ static const NSTimeInterval kHoldToAllow = 0.7;
 - (void)touchesBeganWithEvent:(NSEvent *)event { if (!_fired) _pressedAt = NSProcessInfo.processInfo.systemUptime; }
 - (void)touchesEndedWithEvent:(NSEvent *)event { if (!_fired) [self reset]; }
 - (void)touchesCancelledWithEvent:(NSEvent *)event { if (!_fired) [self reset]; }
+- (void)mouseDown:(NSEvent *)event { [self touchesBeganWithEvent:event]; }
+- (void)mouseUp:(NSEvent *)event { [self touchesEndedWithEvent:event]; }
 
 - (void)stepTo:(NSTimeInterval)now {
     if (!_pressedAt || _fired) return;
@@ -720,32 +727,171 @@ static NSDictionary *readJSON(NSString *path) {
     return [obj isKindOfClass:NSDictionary.class] ? obj : @{};
 }
 
-@interface App : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
-@property Critter *stripCritter, *modalCritter;
+
+static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont systemFontOfSize:size weight:weight]; }
+
+/**
+ * One rendering of the status, wired to the app's actions: the Touch Bar's full-width row, or the card in the
+ * menu bar popover. The app owns the state and pushes the same values into every panel.
+ */
+@interface Panel : NSObject
+@property BOOL card;
+@property Critter *critter;
 @property Confetti *confetti;
-@property NSTouchBar *modal;
 @property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
+@property Bar *bar;
+@property NSStackView *info, *stats, *askControls;
+@property HoldButton *allow;
+@property NSView *root;
+- (instancetype)initAsCard:(BOOL)card target:(id)target;
+@end
+
+@implementation Panel
+
+- (void)onTap:(NSView *)view target:(id)target action:(SEL)action {
+    NSClickGestureRecognizer *tap = [[NSClickGestureRecognizer alloc] initWithTarget:target action:action];
+    tap.allowedTouchTypes = NSTouchTypeMaskDirect;
+    [view addGestureRecognizer:tap];
+}
+
+- (instancetype)initAsCard:(BOOL)card target:(id)target {
+    if (!(self = [super init])) return nil;
+    self.card = card;
+    CGFloat k = card ? 1.25 : 1;
+    self.critter = [Critter new];
+    self.critter.scale = card ? 2 : 1;
+    self.confetti = [Confetti new];
+    self.thread = label(systemFont(8 * k, NSFontWeightSemibold), rgb(0xF6B094, 0.9));
+    self.title = label(systemFont(14 * k, NSFontWeightBold), NSColor.whiteColor);
+    self.subtitle = label(numberFont(12, NSFontWeightMedium), dimText());
+    self.subtitle.usesSingleLineMode = NO;
+    self.subtitle.lineBreakMode = NSLineBreakByWordWrapping;
+    self.subtitle.cell.truncatesLastVisibleLine = YES;
+    self.modelCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
+    self.model = label(systemFont(12 * k, NSFontWeightBold), rgb(0x87BFFF, 1));
+    self.context = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
+    self.rollCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
+    self.rollValue = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
+    [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
+    [self.thread.widthAnchor constraintLessThanOrEqualToConstant:card ? 220 : 200].active = YES;
+    self.bar = [Bar new];
+
+    [self onTap:self.thread target:target action:@selector(cycleSession)];
+    [self onTap:self.critter target:target action:@selector(cycleSession)];
+    [self onTap:self.title target:target action:@selector(jumpToTerminal)];
+    [self onTap:self.subtitle target:target action:@selector(subtitleTapped)];
+
+    NSStackView *ctxRow = [NSStackView stackViewWithViews:@[self.bar, self.context]];
+    ctxRow.spacing = 6;
+    NSTextField *ctxCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
+    ctxCaption.stringValue = @"CONTEXT";
+    self.stats = [NSStackView stackViewWithViews:@[column(self.modelCaption, self.model), column(ctxCaption, ctxRow), column(self.rollCaption, self.rollValue)]];
+    self.stats.spacing = 20;
+    [self.stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:target action:@selector(denyAsk)];
+    deny.bezelColor = rgb(0x8E2B2B, 1);
+    NSButton *terminal = [NSButton buttonWithTitle:@"Terminal" target:target action:@selector(skipAsk)];
+    self.allow = [HoldButton new];
+    self.allow.title = @"Hold to allow";
+    __weak id weakTarget = target;
+    self.allow.onHold = ^{ [weakTarget performSelector:@selector(allowAsk)]; };
+    self.askControls = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
+    self.askControls.spacing = 8;
+    self.askControls.hidden = YES;
+
+    NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(swiped:)];
+    swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
+    [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSView *content = card ? [self cardLayout] : [self rowLayout];
+    [self.info addGestureRecognizer:swipe];
+    self.root = [NSView new];
+    for (NSView *v in @[content, self.confetti]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.root addSubview:v];
+        [NSLayoutConstraint activateConstraints:@[
+            [v.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
+            [v.topAnchor constraintEqualToAnchor:self.root.topAnchor], [v.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor]]];
+    }
+    return self;
+}
+
+/** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
+- (NSView *)rowLayout {
+    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
+    self.info.spacing = 12;
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.askControls]];
+    row.spacing = 12;
+    [row setCustomSpacing:18 afterView:self.info];
+    return row;
+}
+
+/** The menu bar card: a big critter beside the status, with stats and controls stacked underneath. */
+- (NSView *)cardLayout {
+    NSStackView *text = [NSStackView stackViewWithViews:@[self.thread, self.title, self.subtitle]];
+    text.orientation = NSUserInterfaceLayoutOrientationVertical;
+    text.alignment = NSLayoutAttributeLeading;
+    text.spacing = 3;
+    self.info = [NSStackView stackViewWithViews:@[self.critter, text]];
+    self.info.spacing = 14;
+    self.info.alignment = NSLayoutAttributeCenterY;
+    NSStackView *card = [NSStackView stackViewWithViews:@[self.info, self.stats, self.askControls]];
+    card.orientation = NSUserInterfaceLayoutOrientationVertical;
+    card.alignment = NSLayoutAttributeLeading;
+    card.spacing = 14;
+    card.edgeInsets = NSEdgeInsetsMake(16, 16, 16, 16);
+    [card.widthAnchor constraintEqualToConstant:360].active = YES;
+    return card;
+}
+
+- (CGFloat)subtitleWidth:(BOOL)expanded { return self.card ? 230 : expanded ? 720 : 250; }
+
+@end
+
+@interface App : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
+@property Critter *stripCritter, *menuCritter;
+@property Panel *bar, *card;
+@property NSTouchBar *modal;
+@property NSStatusItem *statusItem;
+@property NSPopover *popover;
 @property NSArray<NSArray *> *rollItems;
 @property NSUInteger rollIndex;
-@property Bar *bar;
-@property NSDate *turnStart;
-@property NSString *activityText, *shownSid;
+@property NSDate *turnStart, *expandedUntil;
+@property NSString *activityText, *shownSid, *manualSid, *expandedLine;
 @property NSArray<NSDictionary *> *sessions;
-@property NSDictionary *chosen, *chosenStats;
-@property NSString *manualSid;
+@property NSDictionary *chosen, *chosenStats, *ask;
 @property double shownTokens, targetTokens, windowTokens, shownCost, targetCost;
 @property CGFloat swipeDirection;
 @property NSMutableSet<NSString *> *handledEvents;
-@property NSStackView *info, *stats, *askControls;
-@property HoldButton *allow;
-@property NSDictionary *ask;
-@property NSString *expandedLine;
-@property NSDate *expandedUntil;
+@property Mood mood;
 @end
 
 @implementation App
 
+- (NSArray<Panel *> *)panels { return @[self.bar, self.card]; }
+
+- (NSArray<Critter *> *)critters {
+    NSMutableArray *all = [NSMutableArray arrayWithObjects:self.stripCritter, self.bar.critter, self.card.critter, nil];
+    if (self.menuCritter) [all addObject:self.menuCritter];
+    return all;
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
+    self.handledEvents = [NSMutableSet new];
+    self.bar = [[Panel alloc] initAsCard:NO target:self];
+    self.card = [[Panel alloc] initAsCard:YES target:self];
+    [self setUpTouchBar];
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"hideMenuBar"]) [self setUpMenuBar];
+    [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) { [self frame]; }];
+    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { [self refresh]; }];
+    [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *t) { [self rollStats]; }];
+    [self refresh];
+}
+
+/** The critter in the Control Strip, and the full-width bar it opens. Skipped quietly on Macs without the private API. */
+- (void)setUpTouchBar {
     self.stripCritter = [Critter new];
     self.stripCritter.showsRing = YES;
     NSButton *tap = [NSButton buttonWithTitle:@"" target:self action:@selector(pin)];
@@ -763,125 +909,71 @@ static NSDictionary *readJSON(NSString *path) {
     [tap.heightAnchor constraintEqualToAnchor:stripView.heightAnchor].active = YES;
     [stripView.widthAnchor constraintEqualToConstant:46].active = YES;
 
-    NSCustomTouchBarItem *item = [[NSCustomTouchBarItem alloc] initWithIdentifier:kItemID];
-    item.view = stripView;
-    [NSTouchBarItem addSystemTrayItem:item];
-    void *dfr = dlopen("/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_LAZY);
-    void (*setPresence)(NSString *, BOOL) = dfr ? dlsym(dfr, "DFRElementSetControlStripPresenceForIdentifier") : NULL;
-    if (!setPresence) { NSLog(@"DFRFoundation control strip API unavailable"); exit(1); }
-    setPresence(kItemID, YES);
-
-    self.handledEvents = [NSMutableSet new];
-    [self buildModal];
-    [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) { [self frame]; }];
-    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { [self refresh]; }];
-    [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *t) { [self rollStats]; }];
-    [self refresh];
-}
-
-- (void)buildModal {
-    self.modalCritter = [Critter new];
-    self.confetti = [Confetti new];
-    self.thread = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], rgb(0xF6B094, 0.9));
-    self.title = label([NSFont systemFontOfSize:14 weight:NSFontWeightBold], NSColor.whiteColor);
-    [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
-    self.subtitle = label(numberFont(12, NSFontWeightMedium), dimText());
-    self.subtitle.usesSingleLineMode = NO;
-    self.subtitle.lineBreakMode = NSLineBreakByWordWrapping;
-    self.subtitle.cell.truncatesLastVisibleLine = YES;
-    self.modelCaption = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
-    self.model = label([NSFont systemFontOfSize:12 weight:NSFontWeightBold], rgb(0x87BFFF, 1));
-    self.context = label(numberFont(12, NSFontWeightBold), NSColor.whiteColor);
-    self.rollCaption = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
-    self.rollValue = label(numberFont(12, NSFontWeightBold), NSColor.whiteColor);
-    [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
-    self.bar = [Bar new];
-    [self onTap:self.thread do:@selector(cycleSession)];
-    [self onTap:self.modalCritter do:@selector(cycleSession)];
-    [self onTap:self.title do:@selector(jumpToTerminal)];
-    [self onTap:self.subtitle do:@selector(subtitleTapped)];
-    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
-    self.info.spacing = 12;
-    NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:self action:@selector(swiped:)];
-    swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
-    [self.info addGestureRecognizer:swipe];
-    [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [self buildAskControls];
     self.modal = [NSTouchBar new];
     self.modal.delegate = self;
     self.modal.defaultItemIdentifiers = @[@"full"];
+    void *dfr = dlopen("/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_LAZY);
+    void (*setPresence)(NSString *, BOOL) = dfr ? dlsym(dfr, "DFRElementSetControlStripPresenceForIdentifier") : NULL;
+    if (!setPresence || ![NSTouchBarItem respondsToSelector:@selector(addSystemTrayItem:)]) return;
+    NSCustomTouchBarItem *item = [[NSCustomTouchBarItem alloc] initWithIdentifier:kItemID];
+    item.view = stripView;
+    [NSTouchBarItem addSystemTrayItem:item];
+    setPresence(kItemID, YES);
 }
 
-/** Deny, hold-to-allow, and Terminal (leave it to the normal prompt), shown in place of the stats while a prompt waits. */
-- (void)buildAskControls {
-    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:self action:@selector(denyAsk)];
-    deny.bezelColor = rgb(0x8E2B2B, 1);
-    NSButton *terminal = [NSButton buttonWithTitle:@"Terminal" target:self action:@selector(skipAsk)];
-    self.allow = [HoldButton new];
-    self.allow.title = @"Hold to allow";
-    __weak App *weakSelf = self;
-    self.allow.onHold = ^{ [weakSelf answerAsk:@"allow"]; };
-    self.askControls = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
-    self.askControls.spacing = 8;
-    self.askControls.hidden = YES;
+/** A small critter in the menu bar; clicking it drops down the same status as a card. */
+- (void)setUpMenuBar {
+    self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:34];
+    NSStatusBarButton *button = self.statusItem.button;
+    button.target = self;
+    button.action = @selector(togglePopover);
+    self.menuCritter = [Critter new];
+    self.menuCritter.scale = 0.7;
+    self.menuCritter.clickThrough = YES;
+    self.menuCritter.translatesAutoresizingMaskIntoConstraints = NO;
+    [button addSubview:self.menuCritter];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.menuCritter.centerXAnchor constraintEqualToAnchor:button.centerXAnchor],
+        [self.menuCritter.centerYAnchor constraintEqualToAnchor:button.centerYAnchor]]];
+
+    NSViewController *controller = [NSViewController new];
+    controller.view = self.card.root;
+    self.popover = [NSPopover new];
+    self.popover.contentViewController = controller;
+    self.popover.behavior = NSPopoverBehaviorTransient;
+    self.popover.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
 }
 
-- (void)denyAsk { [self answerAsk:@"deny"]; }
-
-- (void)skipAsk {
-    [self answerAsk:@"skip"];
-    [self jumpToTerminal];
+- (void)togglePopover {
+    if (self.popover.shown) { [self.popover performClose:nil]; return; }
+    [NSApp activateIgnoringOtherApps:YES];
+    [self fitPopover];
+    [self.popover showRelativeToRect:self.statusItem.button.bounds ofView:self.statusItem.button preferredEdge:NSRectEdgeMinY];
 }
 
-/** Hands the decision to the waiting PermissionRequest hook; "skip" makes it step aside for the terminal prompt. */
-- (void)answerAsk:(NSString *)decision {
-    NSDictionary *ask = self.ask;
-    if (!ask[@"id"] || !self.chosen[@"sid"]) return;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"id": ask[@"id"], @"decision": decision} options:0 error:nil];
-    [json writeToFile:[sessionDir() stringByAppendingFormat:@"/%@.answer.json", self.chosen[@"sid"]] atomically:YES];
-    [self.handledEvents addObject:[@"answered:" stringByAppendingString:ask[@"id"]]];
-    [self refresh];
+/** Sizes the popover to the card's current content, which grows when controls or longer lines appear. */
+- (void)fitPopover {
+    [self.card.root layoutSubtreeIfNeeded];
+    NSSize size = self.card.root.fittingSize;
+    if (!NSEqualSizes(size, self.popover.contentSize)) self.popover.contentSize = size;
 }
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar *)bar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
-    NSTextField *(^caption)(NSString *) = ^(NSString *s) {
-        NSTextField *c = label([NSFont systemFontOfSize:8 weight:NSFontWeightSemibold], dimText());
-        c.stringValue = s;
-        return c;
-    };
-    NSStackView *ctxRow = [NSStackView stackViewWithViews:@[self.bar, self.context]];
-    ctxRow.spacing = 6;
-    NSStackView *stats = self.stats = [NSStackView stackViewWithViews:@[
-        column(self.modelCaption, self.model), column(caption(@"CONTEXT"), ctxRow),
-        column(self.rollCaption, self.rollValue)]];
-    stats.spacing = 20;
-    [stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.modalCritter, self.info, [NSView new], stats, self.askControls]];
-    row.spacing = 12;
-    [row setCustomSpacing:18 afterView:self.info];
-
-    NSView *container = [NSView new];
-    for (NSView *v in @[row, self.confetti]) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [container addSubview:v];
-        [NSLayoutConstraint activateConstraints:@[
-            [v.leadingAnchor constraintEqualToAnchor:container.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-            [v.topAnchor constraintEqualToAnchor:container.topAnchor], [v.bottomAnchor constraintEqualToAnchor:container.bottomAnchor]]];
-    }
     NSCustomTouchBarItem *full = [[NSCustomTouchBarItem alloc] initWithIdentifier:identifier];
-    full.view = container;
+    full.view = self.bar.root;
     return full;
 }
 
 - (void)frame {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    for (Critter *c in @[self.stripCritter, self.modalCritter]) {
+    for (Critter *c in self.critters) {
         c.t = now;
         c.needsDisplay = YES;
     }
-    [self.confetti stepTo:now];
-    [self.allow stepTo:now];
+    for (Panel *p in self.panels) {
+        [p.confetti stepTo:now];
+        [p.allow stepTo:now];
+    }
     [self rollNumbers];
 }
 
@@ -923,29 +1015,32 @@ static NSDictionary *readJSON(NSString *path) {
     self.chosenStats = stats;
 
     NSColor *hue = sessionHue(chosen[@"sid"] ?: @"");
-    self.stripCritter.hue = self.modalCritter.hue = hue;
-    self.thread.textColor = [hue blendedColorWithFraction:0.45 ofColor:NSColor.whiteColor];
+    for (Critter *c in self.critters) c.hue = hue;
     NSString *name = stats[@"session_name"] ?: [chosen[@"cwd"] lastPathComponent] ?: @"Claude";
     name = name.uppercaseString;
     if (self.manualSid) name = [name stringByAppendingFormat:@"  %lu/%lu", pick + 1, live.count];
     else if (live.count > 1) name = [name stringByAppendingFormat:@"  +%lu", live.count - 1];
-    self.thread.stringValue = name;
+    for (Panel *p in self.panels) {
+        p.thread.textColor = [hue blendedColorWithFraction:0.45 ofColor:NSColor.whiteColor];
+        p.thread.stringValue = name;
+    }
 
     id turn = chosen[@"turn"];
     self.turnStart = [turn isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[turn doubleValue]] : nil;
     BOOL sessionChanged = ![chosen[@"sid"] isEqual:self.shownSid];
     self.shownSid = chosen[@"sid"];
     if (sessionChanged && self.swipeDirection) {
-        for (NSView *v in @[self.info, self.stats]) slideIn(v, self.swipeDirection * 28, 0);
+        for (Panel *p in self.panels) for (NSView *v in @[p.info, p.stats]) slideIn(v, self.swipeDirection * 28, 0);
         self.swipeDirection = 0;
     }
     [self showState:chosen sessionChanged:sessionChanged];
     [self showStats:stats snap:sessionChanged];
     [self applyMoodOverlays];
     [self applySeason];
-    BOOL timed = self.stripCritter.mood == MoodThinking && self.turnStart;
+    BOOL timed = self.mood == MoodThinking && self.turnStart;
     [self showSubtitle:timed ? [self.activityText stringByAppendingFormat:@" · %.0fs", -self.turnStart.timeIntervalSinceNow]
                             : self.activityText];
+    if (self.popover.shown) [self fitPopover];
 }
 
 - (void)showState:(NSDictionary *)s sessionChanged:(BOOL)sessionChanged {
@@ -969,20 +1064,27 @@ static NSDictionary *readJSON(NSString *path) {
         NSArray<NSString *> *doing = activity(tool ? s[@"tool"] : nil, tool && [s[@"cmd"] isKindOfClass:NSString.class] ? s[@"cmd"] : nil);
         mood = MoodThinking; title = self.turnStart ? workingWord(self.turnStart) : @"Thinking…"; sub = doing[0]; prop = doing[1].length ? doing[1] : nil;
     }
-    self.stripCritter.mood = self.modalCritter.mood = mood;
-    self.stripCritter.prop = self.modalCritter.prop = prop;
-    if (![self.title.stringValue isEqualToString:title]) {
-        self.title.stringValue = title;
-        if (!sessionChanged) slideIn(self.title, 0, -7);
+    self.mood = mood;
+    for (Critter *c in self.critters) {
+        c.mood = mood;
+        c.prop = prop;
     }
-    if (![self.activityText isEqualToString:sub] && !sessionChanged) slideIn(self.subtitle, 0, -7);
-    self.activityText = sub;
-    if (![ask[@"id"] isEqual:self.ask[@"id"]]) [self.allow reset];
-    self.ask = ask;
-    self.askControls.hidden = !ask;
-    self.allow.hidden = ![ask[@"allowable"] boolValue];
+    BOOL titleChanged = ![self.bar.title.stringValue isEqualToString:title];
+    BOOL subChanged = ![self.activityText isEqualToString:sub];
+    if (![ask[@"id"] isEqual:self.ask[@"id"]]) for (Panel *p in self.panels) [p.allow reset];
     if (mood != MoodReady) self.expandedLine = nil;
-    self.stats.hidden = ask || self.expandedLine;
+    for (Panel *p in self.panels) {
+        if (titleChanged) {
+            p.title.stringValue = title;
+            if (!sessionChanged) slideIn(p.title, 0, -7);
+        }
+        if (subChanged && !sessionChanged) slideIn(p.subtitle, 0, -7);
+        p.askControls.hidden = !ask;
+        p.allow.hidden = ![ask[@"allowable"] boolValue];
+        p.stats.hidden = (ask || (self.expandedLine && !p.card));
+    }
+    self.activityText = sub;
+    self.ask = ask;
     [self reactOnceTo:s mood:mood];
 }
 
@@ -1000,14 +1102,22 @@ static NSDictionary *readJSON(NSString *path) {
     BOOL timed = [s[@"turn"] isKindOfClass:NSNumber.class];
     if (timed && [s[@"t"] doubleValue] - [s[@"turn"] doubleValue] >= kPartyAfter) {
         [self pin];
-        [self.confetti burstAt:NSProcessInfo.processInfo.systemUptime];
+        for (Panel *p in self.panels) [p.confetti burstAt:NSProcessInfo.processInfo.systemUptime];
     }
 }
 
 - (void)showStats:(NSDictionary *)j snap:(BOOL)snap {
     NSString *effort = [j valueForKeyPath:@"effort.level"];
-    self.modelCaption.stringValue = effort ? [@"MODEL · " stringByAppendingString:effort.uppercaseString] : @"MODEL";
-    self.model.stringValue = [j valueForKeyPath:@"model.display_name"] ?: @"–";
+    double contextPct = [[j valueForKeyPath:@"context_window.used_percentage"] doubleValue];
+    for (Panel *p in self.panels) {
+        p.modelCaption.stringValue = effort ? [@"MODEL · " stringByAppendingString:effort.uppercaseString] : @"MODEL";
+        p.model.stringValue = [j valueForKeyPath:@"model.display_name"] ?: @"–";
+        p.bar.fraction = contextPct / 100;
+        p.bar.color = p.context.textColor = ramp(contextPct);
+        p.bar.needsDisplay = YES;
+    }
+    self.stripCritter.ring = contextPct / 100;
+    self.stripCritter.ringColor = ramp(contextPct);
     self.targetTokens = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
     self.windowTokens = [[j valueForKeyPath:@"context_window.context_window_size"] doubleValue];
     self.targetCost = [[j valueForKeyPath:@"cost.total_cost_usd"] doubleValue];
@@ -1015,10 +1125,6 @@ static NSDictionary *readJSON(NSString *path) {
         self.shownTokens = self.targetTokens;
         self.shownCost = self.targetCost;
     }
-    double contextPct = [[j valueForKeyPath:@"context_window.used_percentage"] doubleValue];
-    self.bar.fraction = self.stripCritter.ring = contextPct / 100;
-    self.bar.color = self.context.textColor = self.stripCritter.ringColor = ramp(contextPct);
-    self.bar.needsDisplay = YES;
     [self showContext];
 
     NSMutableArray<NSArray *> *roll = [NSMutableArray new];
@@ -1030,7 +1136,7 @@ static NSDictionary *readJSON(NSString *path) {
     double expires = [[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue];
     double left = expires - NSDate.date.timeIntervalSince1970;
     if (j[@"prompt_cache"] && left < 900) {
-        NSColor *c = left <= 0 ? rgb(0x8A8A8A, 1) : left < 300 ? ramp(95) : left < 900 ? ramp(80) : ramp(0);
+        NSColor *c = left <= 0 ? rgb(0x8A8A8A, 1) : left < 300 ? ramp(95) : ramp(80);
         [roll addObject:@[@"CACHE", tinted(countdown(expires) ?: @"cold", c)]];
     }
     NSNumber *added = [j valueForKeyPath:@"cost.total_lines_added"], *removed = [j valueForKeyPath:@"cost.total_lines_removed"];
@@ -1045,15 +1151,18 @@ static NSDictionary *readJSON(NSString *path) {
 }
 
 - (void)showContext {
-    self.context.stringValue = self.windowTokens
-        ? [NSString stringWithFormat:@"%@/%@", tokens(self.shownTokens), tokens(self.windowTokens)] : @"–";
+    NSString *text = self.windowTokens ? [NSString stringWithFormat:@"%@/%@", tokens(self.shownTokens), tokens(self.windowTokens)] : @"–";
+    for (Panel *p in self.panels) p.context.stringValue = text;
 }
 
 - (void)showRollItem {
     NSArray *item = self.rollItems.count ? self.rollItems[self.rollIndex % self.rollItems.count] : @[@"", tinted(@"–", dimText())];
-    self.rollCaption.stringValue = item[0];
-    self.rollValue.attributedStringValue = item[1] == NSNull.null
+    NSAttributedString *value = item[1] == NSNull.null
         ? tinted([NSString stringWithFormat:@"$%.2f", self.shownCost], rgb(0xF6C177, 1)) : item[1];
+    for (Panel *p in self.panels) {
+        p.rollCaption.stringValue = item[0];
+        p.rollValue.attributedStringValue = value;
+    }
 }
 
 /** Ticks the rotating stat to the next one, rising into place like a ticker. */
@@ -1061,8 +1170,10 @@ static NSDictionary *readJSON(NSString *path) {
     if (self.rollItems.count < 2) return;
     self.rollIndex++;
     [self showRollItem];
-    slideIn(self.rollCaption, 0, -6);
-    slideIn(self.rollValue, 0, -6);
+    for (Panel *p in self.panels) {
+        slideIn(p.rollCaption, 0, -6);
+        slideIn(p.rollValue, 0, -6);
+    }
 }
 
 /** Sweat above 80% context, panic at 90% of the 5h limit, doze after 10 idle minutes, fade when the cache is cold. */
@@ -1072,7 +1183,7 @@ static NSDictionary *readJSON(NSString *path) {
     double fiveH = [[j valueForKeyPath:@"rate_limits.five_hour.used_percentage"] doubleValue];
     double idle = NSDate.date.timeIntervalSince1970 - [self.chosen[@"t"] doubleValue];
     BOOL cold = j[@"prompt_cache"] && !countdown([[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue]);
-    for (Critter *c in @[self.stripCritter, self.modalCritter]) {
+    for (Critter *c in self.critters) {
         c.sweaty = context >= 80;
         c.panicked = fiveH >= 90;
         c.sleepy = c.mood == MoodReady && idle > 600;
@@ -1097,8 +1208,8 @@ static NSDictionary *readJSON(NSString *path) {
 - (NSArray<NSString *> *)usageFacts {
     NSDictionary *j = self.chosenStats;
     NSMutableArray<NSString *> *facts = [NSMutableArray new];
-    double tokens = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
-    if (tokens >= 150000) [facts addObject:[NSString stringWithFormat:@"This session holds about %.0f copies of The Hobbit.", tokens / 125000]];
+    double used = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
+    if (used >= 150000) [facts addObject:[NSString stringWithFormat:@"This session holds about %.0f copies of The Hobbit.", used / 125000]];
     double cost = [[j valueForKeyPath:@"cost.total_cost_usd"] doubleValue];
     if (cost >= 4) [facts addObject:[NSString stringWithFormat:@"$%.2f so far. That's about %.0f coffees.", cost, floor(cost / 4)]];
     NSInteger added = [[j valueForKeyPath:@"cost.total_lines_added"] integerValue];
@@ -1115,19 +1226,21 @@ static NSDictionary *readJSON(NSString *path) {
 /** Long lines wrap onto two lines in smaller type; an opened fact gets the stats' room too. */
 - (void)showSubtitle:(NSString *)text {
     BOOL wraps = text.length > 40;
-    self.subtitle.font = numberFont(wraps ? 10 : 12, NSFontWeightMedium);
-    self.subtitle.maximumNumberOfLines = wraps ? 2 : 1;
-    self.subtitle.preferredMaxLayoutWidth = self.expandedLine ? 720 : 250;
-    self.subtitle.stringValue = text;
+    for (Panel *p in self.panels) {
+        p.subtitle.font = numberFont(wraps && !p.card ? 10 : 12, NSFontWeightMedium);
+        p.subtitle.maximumNumberOfLines = p.card ? 4 : wraps ? 2 : 1;
+        p.subtitle.preferredMaxLayoutWidth = [p subtitleWidth:self.expandedLine != nil];
+        p.subtitle.stringValue = text;
+    }
 }
 
 /** Tapping the line while idle opens the whole fact for 8 seconds (tap again to close); otherwise it jumps to the terminal. */
 - (void)subtitleTapped {
-    if (self.stripCritter.mood != MoodReady) { [self jumpToTerminal]; return; }
+    if (self.mood != MoodReady) { [self jumpToTerminal]; return; }
     BOOL open = self.expandedLine != nil;
     self.expandedLine = open ? nil : self.activityText;
     self.expandedUntil = [NSDate dateWithTimeIntervalSinceNow:8];
-    if (!open) slideIn(self.subtitle, 0, -7);
+    if (!open) slideIn(self.bar.subtitle, 0, -7);
     [self refresh];
 }
 
@@ -1136,7 +1249,25 @@ static NSDictionary *readJSON(NSString *path) {
     NSDateComponents *now = [NSCalendar.currentCalendar components:NSCalendarUnitMonth | NSCalendarUnitHour fromDate:NSDate.date];
     BOOL late = now.hour >= 1 && now.hour < 5;
     NSString *hat = late ? @"night" : now.month == 12 ? @"santa" : nil;
-    self.stripCritter.hat = self.modalCritter.hat = hat;
+    for (Critter *c in self.critters) c.hat = hat;
+}
+
+- (void)allowAsk { [self answerAsk:@"allow"]; }
+- (void)denyAsk { [self answerAsk:@"deny"]; }
+
+- (void)skipAsk {
+    [self answerAsk:@"skip"];
+    [self jumpToTerminal];
+}
+
+/** Hands the decision to the waiting PermissionRequest hook; "skip" makes it step aside for the terminal prompt. */
+- (void)answerAsk:(NSString *)decision {
+    NSDictionary *ask = self.ask;
+    if (!ask[@"id"] || !self.chosen[@"sid"]) return;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"id": ask[@"id"], @"decision": decision} options:0 error:nil];
+    [json writeToFile:[sessionDir() stringByAppendingFormat:@"/%@.answer.json", self.chosen[@"sid"]] atomically:YES];
+    [self.handledEvents addObject:[@"answered:" stringByAppendingString:ask[@"id"]]];
+    [self refresh];
 }
 
 /** Three short trackpad taps; macOS only plays them while a finger rests on the trackpad. */
@@ -1148,18 +1279,12 @@ static NSDictionary *readJSON(NSString *path) {
         });
 }
 
-- (void)onTap:(NSView *)view do:(SEL)action {
-    NSClickGestureRecognizer *tap = [[NSClickGestureRecognizer alloc] initWithTarget:self action:action];
-    tap.allowedTouchTypes = NSTouchTypeMaskDirect;
-    [view addGestureRecognizer:tap];
-}
-
 - (void)cycleSession { [self stepSession:1]; }
 
 /** A horizontal swipe over the status steps sessions: swipe left for the next, right for the previous. */
 - (void)swiped:(NSPanGestureRecognizer *)pan {
     if (pan.state != NSGestureRecognizerStateEnded) return;
-    CGFloat dx = [pan translationInView:self.info].x;
+    CGFloat dx = [pan translationInView:pan.view].x;
     if (fabs(dx) > 24) [self stepSession:dx < 0 ? 1 : -1];
 }
 
@@ -1197,7 +1322,7 @@ static NSDictionary *readJSON(NSString *path) {
 }
 
 - (void)pin {
-    [NSTouchBar presentSystemModalTouchBar:self.modal systemTrayItemIdentifier:kItemID];
+    if (self.stripCritter.window) [NSTouchBar presentSystemModalTouchBar:self.modal systemTrayItemIdentifier:kItemID];
 }
 
 @end

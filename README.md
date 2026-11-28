@@ -1,10 +1,20 @@
 # claude-touchbar
 
-A tiny pixel critter that lives in your MacBook's Touch Bar and shows what Claude Code is doing, in every app, without switching windows.
+A tiny pixel critter that lives in your Mac's menu bar and your MacBook's Touch Bar and shows what Claude Code is doing, in every app, without switching windows.
 
 ![The critter going from ready to working, asking for permission, and finishing](docs/demo.gif)
 
 It sits in the Control Strip, so it stays put whether you are in a browser, Figma or Slack. Tap it and the whole Touch Bar turns into a live status line for your session.
+
+## In the menu bar
+
+![The critter in the menu bar](docs/menubar.gif)
+
+No Touch Bar? The same critter lives in your menu bar, with the same props, moods and hats. Click it for a card with everything the Touch Bar shows: status, stats, Allow and Deny, facts, and session switching (click the thread name or drag across the status). On a Touch Bar Mac you get both. To hide the menu bar critter:
+
+```sh
+defaults write claude-touchbar hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-touchbar
+```
 
 ## In the Control Strip
 
@@ -78,7 +88,7 @@ Every Claude Code session is tracked on its own, with its own critter color, so 
 
 ## Install
 
-You need a MacBook Pro with a Touch Bar and [Claude Code](https://claude.com/claude-code).
+You need a Mac and [Claude Code](https://claude.com/claude-code). The Touch Bar parts appear on MacBook Pros that have one.
 
 With Homebrew:
 
