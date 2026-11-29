@@ -1663,6 +1663,25 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
 
 @implementation Marquee
 - (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, 18); }
+/**
+ * Fades the text itself out at the ends with a transparency mask, so it dissolves into whatever is behind it (the
+ * black bar or the music glow) instead of being covered by dark patches.
+ */
+- (void)fadeEndsScrolling:(BOOL)scrolling {
+    self.wantsLayer = YES;
+    CAGradientLayer *mask = (CAGradientLayer *)self.layer.mask;
+    if (![mask isKindOfClass:CAGradientLayer.class]) {
+        mask = [CAGradientLayer layer];
+        mask.startPoint = CGPointMake(0, 0.5);
+        mask.endPoint = CGPointMake(1, 0.5);
+        mask.colors = @[(id)NSColor.clearColor.CGColor, (id)NSColor.blackColor.CGColor, (id)NSColor.blackColor.CGColor, (id)NSColor.clearColor.CGColor];
+        self.layer.mask = mask;
+    }
+    CGFloat w = MAX(1, self.bounds.size.width), edge = scrolling ? 18 / w : 0;
+    mask.locations = @[@0, @(edge), @(1 - edge), @1];
+    mask.frame = self.bounds;
+}
+
 - (void)setText:(NSString *)text {
     if ([text isEqual:_text]) return;
     _text = text;
@@ -1679,10 +1698,8 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     NSRectClip(self.bounds);
     [self.text drawAtPoint:NSMakePoint(-offset, y) withAttributes:style];
     if (width > w) [self.text drawAtPoint:NSMakePoint(-offset + travel, y) withAttributes:style];
-    NSGradient *fade = [[NSGradient alloc] initWithColors:@[NSColor.blackColor, [NSColor colorWithWhite:0 alpha:0]]];
-    if (offset > 0) [fade drawInRect:NSMakeRect(0, 0, 14, self.bounds.size.height) angle:0];
-    if (width > w) [fade drawInRect:NSMakeRect(w - 18, 0, 18, self.bounds.size.height) angle:180];
     [NSGraphicsContext restoreGraphicsState];
+    [self fadeEndsScrolling:width > w];
 }
 @end
 
