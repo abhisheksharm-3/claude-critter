@@ -22,6 +22,7 @@ static const NSTimeInterval kPartyAfter = 300;
 @interface NSTouchBar (Private)
 + (void)presentSystemModalTouchBar:(NSTouchBar *)bar systemTrayItemIdentifier:(NSString *)identifier;
 + (void)minimizeSystemModalTouchBar:(NSTouchBar *)bar;
++ (void)presentSystemModalTouchBar:(NSTouchBar *)bar placement:(long long)placement systemTrayItemIdentifier:(NSString *)identifier;
 @end
 
 typedef NS_ENUM(NSInteger, Mood) { MoodReady, MoodThinking, MoodNeedsYou, MoodDone };
@@ -1428,6 +1429,9 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property MusicChip *musicChip;
 @property CoverArt *art;
 @property Glow *glow;
+@property NSStackView *volumeBox;
+@property NSButton *mute;
+@property PixelSeek *volume;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
 @property PixelSeek *seek;
@@ -1495,6 +1499,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.askControls.hidden = YES;
 
     [self buildMediaWithTarget:target];
+    [self buildVolumeWithTarget:target];
 
     NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(swiped:)];
     swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
@@ -1554,14 +1559,39 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.mediaStrip.hidden = YES;
 }
 
+/**
+ * Full-width mode's stand-in for the Control Strip it hides: mute, a pixel volume slider, and ⌄ to tuck the bar away
+ * so the current app's own Touch Bar comes back.
+ */
+- (void)buildVolumeWithTarget:(id)target {
+    self.mute = symbolButton(@"speaker.wave.2.fill", @"Mute", target, @selector(toggleMute));
+    self.mute.bordered = NO;
+    self.mute.contentTintColor = cream(0.9);
+    [self.mute.widthAnchor constraintEqualToConstant:34].active = YES;
+    self.volume = [PixelSeek new];
+    [self.volume.widthAnchor constraintEqualToConstant:96].active = YES;
+    __weak id weakTarget = target;
+    self.volume.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setVolumeFraction:) withObject:@(fraction)]; };
+    NSButton *tuck = symbolButton(@"chevron.down", @"Show the app's Touch Bar", target, @selector(toggleBar));
+    tuck.bordered = NO;
+    tuck.contentTintColor = cream(0.5);
+    [tuck.widthAnchor constraintEqualToConstant:30].active = YES;
+    self.volumeBox = [NSStackView stackViewWithViews:@[self.mute, self.volume, tuck]];
+    self.volumeBox.spacing = 4;
+    self.volumeBox.hidden = YES;
+}
+
 /** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
 - (NSView *)rowLayout {
     self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
     self.info.spacing = 12;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls, self.volumeBox]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
     [row setCustomSpacing:4 afterView:self.stats];
+    [row setCustomSpacing:16 afterView:self.musicChip];
+    [row setCustomSpacing:16 afterView:self.mediaStrip];
+    [row setCustomSpacing:16 afterView:self.askControls];
     return row;
 }
 
@@ -1639,7 +1669,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property CGFloat swipeDirection;
 @property NSMutableSet<NSString *> *handledEvents;
 @property Mood mood;
-@property BOOL pinned;
+@property BOOL pinned, hasTouchBar;
 @property NSDictionary *nowPlaying, *player;
 @property BOOL mediaOpen;
 @property NSTimeInterval mediaTouchedAt, playerPolledAt;
@@ -1697,8 +1727,9 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     item.view = stripView;
     [NSTouchBarItem addSystemTrayItem:item];
     setPresence(kItemID, YES);
+    self.hasTouchBar = YES;
 
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"pinBar": @YES}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"pinBar": @YES, @"fullWidth": @NO}];
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"pinBar"]) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self pin]; });
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
@@ -1736,7 +1767,11 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.footnote = label(systemFont(11, NSFontWeightRegular), popDim());
     NSBox *rule = [NSBox new];
     rule.boxType = NSBoxSeparator;
-    self.list = [NSStackView stackViewWithViews:@[self.stage, self.rowsStack, self.musicCard, rule, self.meters, self.footnote]];
+    NSButton *fullWidth = [NSButton checkboxWithTitle:@"Full-width Touch Bar (hides ✕ and Control Strip, adds volume)" target:self action:@selector(toggleFullWidth:)];
+    fullWidth.font = systemFont(11, NSFontWeightRegular);
+    fullWidth.state = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"] ? NSControlStateValueOn : NSControlStateValueOff;
+    fullWidth.hidden = !self.hasTouchBar;
+    self.list = [NSStackView stackViewWithViews:@[self.stage, self.rowsStack, self.musicCard, rule, self.meters, self.footnote, fullWidth]];
     self.list.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.list.alignment = NSLayoutAttributeLeading;
     self.list.spacing = 10;
@@ -2068,6 +2103,12 @@ static NSInteger urgency(NSDictionary *s) {
                             : self.activityText];
     [self refreshMenu];
     [self keepAwakeWhileBusy];
+    static NSTimeInterval volumeReadAt;
+    NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
+    if (uptime - volumeReadAt > 3) {
+        volumeReadAt = uptime;
+        [self showVolume];
+    }
 }
 
 - (void)showState:(NSDictionary *)s sessionChanged:(BOOL)sessionChanged {
@@ -2566,8 +2607,51 @@ static NSImage *thumbnail(NSImage *cover) {
 /** Keeps the full critter bar up, bringing it back after wake, until you tap the Control Strip critter or its ✕. */
 - (void)pin {
     if (!self.stripCritter.window && !self.pinned) return;
-    [NSTouchBar presentSystemModalTouchBar:self.modal systemTrayItemIdentifier:kItemID];
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"])
+        [NSTouchBar presentSystemModalTouchBar:self.modal placement:1 systemTrayItemIdentifier:kItemID];
+    else
+        [NSTouchBar presentSystemModalTouchBar:self.modal systemTrayItemIdentifier:kItemID];
     self.pinned = YES;
+    [self showVolume];
+}
+
+/** Runs a StandardAdditions volume command in-process; no other app is involved, so no permission is needed. */
+static NSString *volumeScript(NSString *command) {
+    NSDictionary *err = nil;
+    NSAppleEventDescriptor *result = [[[NSAppleScript alloc] initWithSource:command] executeAndReturnError:&err];
+    return err ? nil : result.stringValue ?: @"";
+}
+
+/** Shows the volume controls only in full-width mode, reading the current level and mute state. */
+- (void)showVolume {
+    BOOL full = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"];
+    self.bar.volumeBox.hidden = !full;
+    if (!full || self.bar.volume.dragging) return;
+    NSArray<NSString *> *state = [volumeScript(@"set s to get volume settings\nreturn ((output volume of s) as string) & \",\" & ((output muted of s) as string)")
+                                  componentsSeparatedByString:@","];
+    if (state.count < 2) return;
+    BOOL muted = [state[1] isEqual:@"true"];
+    self.bar.volume.fraction = muted ? 0 : state[0].doubleValue / 100;
+    self.bar.volume.needsDisplay = YES;
+    NSString *icon = muted ? @"speaker.slash.fill" : state[0].doubleValue < 34 ? @"speaker.wave.1.fill" : @"speaker.wave.2.fill";
+    self.bar.mute.image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:@"Mute"];
+}
+
+- (void)setVolumeFraction:(NSNumber *)fraction {
+    volumeScript([NSString stringWithFormat:@"set volume output volume %.0f without output muted", fraction.doubleValue * 100]);
+    [self showVolume];
+}
+
+- (void)toggleMute {
+    volumeScript(@"set volume output muted (not (output muted of (get volume settings)))");
+    [self showVolume];
+}
+
+/** Turns full-width mode on or off from the menu and re-presents the bar in the new layout. */
+- (void)toggleFullWidth:(NSButton *)sender {
+    [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:@"fullWidth"];
+    if (self.pinned) [NSTouchBar minimizeSystemModalTouchBar:self.modal];
+    [self pin];
 }
 
 /** The Control Strip critter swaps between the critter bar and the current app's own Touch Bar. */
