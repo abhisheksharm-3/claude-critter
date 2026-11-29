@@ -10,17 +10,27 @@ It sits in the Control Strip, so it stays put whether you are in a browser, Figm
 
 ![The critter in the menu bar](docs/menubar.gif)
 
-No Touch Bar? The same critter lives in your menu bar, with the same props, moods and hats. Click it for a card with everything the Touch Bar shows: status, stats, Allow and Deny, facts, and session switching (click the thread name or drag across the status). On a Touch Bar Mac you get both. To hide the menu bar critter:
+The menu bar is where you see every session at once. Next to the critter it shows **Needs you** in red when any session is waiting on you, or the working session's elapsed time, and nothing when all is quiet.
 
-```sh
-defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter
-```
+Click it for the list:
+
+![Every Claude session in one list](docs/menubar-list.png)
+
+- One row per open session, each with its own critter, color and tool in hand, and what it is doing ("Editing files · 1m", "All finished", "Idle 14m").
+- Context used and cost on the right.
+- Sessions waiting on you go to the top with Deny, Hold to allow and Terminal right in the row.
+- Click a row to jump to that session's terminal.
+- Your account-wide 5-hour and 7-day limits, with reset times, along the bottom.
+
+To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter`
 
 ## In the Control Strip
 
 ![The critter in the Control Strip with its context ring](docs/strip.gif)
 
 The full critter bar stays pinned: it comes up at login and after your Mac wakes, in every app. Tap the critter in the Control Strip to switch to the current app's own Touch Bar buttons, and tap it again to bring the critter bar back. To have it appear only when you tap or when Claude needs you, run `defaults write claude-critter pinBar -bool NO`.
+
+While any session is working, waiting on you, or just finished, the Touch Bar stays lit instead of dimming after a minute. This works by telling macOS you're active, so your screen stays awake during that time too; once every session is idle, normal sleep resumes. Turn it off with `defaults write claude-critter keepAwake -bool NO`.
 
 Even folded down to one slot it tells you plenty. It holds whatever tool Claude is using, and a thin ring around it fills with the session's context, going from mint to gold, orange and red as it fills up.
 
