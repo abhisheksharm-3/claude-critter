@@ -38,6 +38,7 @@ static NSColor *ramp(double pct) {
 
 /** Bold system font with fixed-width digits, so changing numbers never shift their neighbours. */
 static NSFont *numberFont(CGFloat size, NSFontWeight weight) { return [NSFont monospacedDigitSystemFontOfSize:size weight:weight]; }
+static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont systemFontOfSize:size weight:weight]; }
 
 static NSAttributedString *tinted(NSString *text, NSColor *color) {
     return [[NSAttributedString alloc] initWithString:text attributes:@{
@@ -237,7 +238,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     if (self.mood == MoodDone)     { color = rgb(0xFFE08A, 1); strength = 0.18; }
     if (!color) return;
     NSGradient *glow = [[NSGradient alloc] initWithColors:@[[color colorWithAlphaComponent:strength], [color colorWithAlphaComponent:0]]];
-    NSRect area = NSMakeRect(kLeft - 4, 0, 40, 30);
+    NSRect area = NSMakeRect(kLeft - 2, 0, 38, 30);
     [glow drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:area] relativeCenterPosition:NSZeroPoint];
 }
 
@@ -616,6 +617,38 @@ static NSColor *cream(CGFloat alpha) { return rgb(0xF5E6D3, alpha); }
 }
 @end
 
+/** The Touch Bar's now-playing chip: the bouncing equalizer and the song title on a coral pill. Tap to open the controls. */
+@interface MusicChip : NSView
+@property Equalizer *equalizer;
+@property NSTextField *title;
+@end
+
+@implementation MusicChip
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 8;
+    self.layer.backgroundColor = coral(0.16).CGColor;
+    self.equalizer = [Equalizer new];
+    self.title = [NSTextField labelWithString:@""];
+    self.title.font = systemFont(11, NSFontWeightSemibold);
+    self.title.textColor = cream(1);
+    self.title.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.title.widthAnchor constraintLessThanOrEqualToConstant:96].active = YES;
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.equalizer, self.title]];
+    row.spacing = 7;
+    row.edgeInsets = NSEdgeInsetsMake(0, 10, 0, 10);
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [row.centerYAnchor constraintEqualToAnchor:self.centerYAnchor], [self.heightAnchor constraintEqualToConstant:30]]];
+    return self;
+}
+
+@end
+
 /**
  * A seek bar made of pixel blocks that fill in coral as the song plays, with a cream playhead.
  * Tap or drag it, on the Touch Bar or with the mouse; it seeks when you let go.
@@ -842,7 +875,6 @@ static NSDictionary *readJSON(NSString *path) {
 }
 
 
-static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont systemFontOfSize:size weight:weight]; }
 
 
 /** A stat tile in the menu bar card: a small caption over a big value on a faint rounded plate, with an optional bar. */
@@ -875,7 +907,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
         [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
         [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
         [stack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [self.widthAnchor constraintEqualToConstant:136], [self.heightAnchor constraintEqualToConstant:withBar ? 62 : 54]]];
+        [self.widthAnchor constraintEqualToConstant:136], [self.heightAnchor constraintEqualToConstant:62]]];
     if (withBar) [self.bar.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     return self;
 }
@@ -889,7 +921,8 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
 @interface Panel : NSObject
 @property BOOL card;
 @property Tile *tileModel, *tileContext, *tileCost, *tileLines, *tileCache, *tileLimit;
-@property NSButton *musicButton, *playPause;
+@property NSButton *playPause;
+@property MusicChip *musicChip;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
 @property PixelSeek *seek;
@@ -989,11 +1022,9 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
  * elapsed and total time. On the Touch Bar the strip replaces the stats while open; in the card it is always shown.
  */
 - (void)buildMediaWithTarget:(id)target {
-    self.musicButton = symbolButton(@"music.note", @"Music controls", target, @selector(toggleMedia));
-    self.musicButton.hidden = YES;
-    self.musicButton.bordered = NO;
-    self.musicButton.contentTintColor = coral(1);
-    [self.musicButton.widthAnchor constraintEqualToConstant:40].active = YES;
+    self.musicChip = [MusicChip new];
+    self.musicChip.hidden = YES;
+    [self onTap:self.musicChip target:target action:@selector(toggleMedia)];
 
     self.equalizer = [Equalizer new];
     self.song = label(systemFont(self.card ? 12 : 11, NSFontWeightSemibold), NSColor.whiteColor);
@@ -1052,7 +1083,7 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
 - (NSView *)rowLayout {
     self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
     self.info.spacing = 12;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicButton, self.mediaStrip, self.askControls]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
     return row;
@@ -1074,11 +1105,12 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
     self.tileCost = [[Tile alloc] initWithBar:NO];
     self.tileLines = [[Tile alloc] initWithBar:NO];
     self.tileCache = [[Tile alloc] initWithBar:NO];
-    self.tileLimit = [[Tile alloc] initWithBar:YES];
+    self.tileLimit = [[Tile alloc] initWithBar:NO];
     self.tileContext.caption.stringValue = @"CONTEXT";
     self.tileCost.caption.stringValue = @"COST";
     self.tileLines.caption.stringValue = @"LINES";
     self.tileCache.caption.stringValue = @"CACHE";
+    self.tileLimit.caption.stringValue = @"SESSION";
     NSGridView *grid = [NSGridView gridViewWithViews:@[@[self.tileModel, self.tileContext, self.tileCost],
                                                        @[self.tileLines, self.tileCache, self.tileLimit]]];
     grid.rowSpacing = 8;
@@ -1090,6 +1122,7 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
     card.orientation = NSUserInterfaceLayoutOrientationVertical;
     card.alignment = NSLayoutAttributeLeading;
     card.spacing = 14;
+    [self.mediaStrip.widthAnchor constraintEqualToConstant:424].active = YES;
     return card;
 }
 
@@ -1378,6 +1411,7 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 @property NSStackView *meters;
 @property MenuBarView *menuView;
 @property SessionDots *pageDots;
+@property NSStackView *pager;
 @property NSMutableDictionary<NSString *, SessionRow *> *rows;
 @property NSTouchBar *modal;
 @property NSStatusItem *statusItem;
@@ -1486,8 +1520,10 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     self.pageDots = [SessionDots new];
     self.pageDots.size = 7;
     self.summary = label(systemFont(11, NSFontWeightMedium), dimText());
-    NSStackView *header = [NSStackView stackViewWithViews:@[arrow(@"chevron.left", @selector(previousSession)), self.pageDots,
-                                                           arrow(@"chevron.right", @selector(cycleSession)), [NSView new], self.summary]];
+    self.pager = [NSStackView stackViewWithViews:@[arrow(@"chevron.left", @selector(previousSession)), self.pageDots,
+                                                  arrow(@"chevron.right", @selector(cycleSession))]];
+    self.pager.spacing = 8;
+    NSStackView *header = [NSStackView stackViewWithViews:@[self.pager, [NSView new], self.summary]];
     header.spacing = 8;
     NSBox *rule = [NSBox new];
     rule.boxType = NSBoxSeparator;
@@ -1629,6 +1665,7 @@ static NSInteger urgency(NSDictionary *s) {
     [parts addObject:[NSString stringWithFormat:@"%lu open", self.sessions.count]];
     self.summary.stringValue = [parts componentsJoinedByString:@" · "];
     self.pageDots.dots = [self sessionDots];
+    self.pager.hidden = self.sessions.count < 2;
     [self.pageDots invalidateIntrinsicContentSize];
 
     NSArray<NSDictionary *> *ordered = [self.sessions sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -1706,6 +1743,10 @@ static NSInteger urgency(NSDictionary *s) {
         if (!p.mediaStrip.hidden) {
             p.equalizer.t = now;
             p.equalizer.needsDisplay = YES;
+        }
+        if (!p.musicChip.hidden) {
+            p.musicChip.equalizer.t = now;
+            p.musicChip.equalizer.needsDisplay = YES;
         }
     }
     if (self.menuView) {
@@ -1804,6 +1845,7 @@ static NSInteger urgency(NSDictionary *s) {
         c.mood = mood;
         c.prop = prop;
     }
+    BOOL mediaShowing = self.mediaOpen && self.player && !ask;
     BOOL titleChanged = ![self.bar.title.stringValue isEqualToString:title];
     BOOL subChanged = ![self.activityText isEqualToString:sub];
     if (![ask[@"id"] isEqual:self.ask[@"id"]]) for (Panel *p in self.panels) [p.allow reset];
@@ -1816,7 +1858,12 @@ static NSInteger urgency(NSDictionary *s) {
         if (subChanged && !sessionChanged) slideIn(p.subtitle, 0, -7);
         p.askControls.hidden = !ask;
         p.allow.hidden = ![ask[@"allowable"] boolValue];
-        p.stats.hidden = !p.card && (ask || self.expandedLine);
+        if (!p.card) {
+            p.stats.hidden = ask || self.expandedLine || mediaShowing;
+            p.info.hidden = mediaShowing;
+            p.mediaStrip.hidden = !mediaShowing;
+            p.musicChip.hidden = !self.player || mediaShowing || ask;
+        }
     }
     self.activityText = sub;
     self.ask = ask;
@@ -1896,11 +1943,8 @@ static NSInteger urgency(NSDictionary *s) {
     c.tileContext.bar.needsDisplay = YES;
     c.tileLines.value.attributedStringValue = lines ?: dash;
     c.tileCache.value.attributedStringValue = cache ?: dash;
-    c.tileLimit.caption.stringValue = reset ? [@"5H · RESETS " stringByAppendingString:reset.uppercaseString] : @"5H LIMIT";
-    c.tileLimit.value.attributedStringValue = limit ?: dash;
-    c.tileLimit.bar.fraction = fiveH.doubleValue / 100;
-    c.tileLimit.bar.color = ramp(fiveH.doubleValue);
-    c.tileLimit.bar.needsDisplay = YES;
+    double minutes = [[j valueForKeyPath:@"cost.total_duration_ms"] doubleValue] / 60000;
+    c.tileLimit.value.attributedStringValue = minutes > 0 ? tinted(ago(minutes * 60), cream(1)) : dash;
     [self showRollItem];
 }
 
@@ -2104,20 +2148,18 @@ static BOOL playerRunning(NSString *app) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (self.mediaOpen && now - self.mediaTouchedAt > 20) self.mediaOpen = NO;
     BOOL visible = song && (self.mediaOpen || self.popover.shown);
-    if (visible && now - self.playerPolledAt > 3) {
+    if (visible && now - self.playerPolledAt > 5) {
         self.playerPolledAt = now;
         [self askPlayer:song[@"app"]];
         song = self.player;
     }
     double duration = [song[@"duration"] doubleValue], position = [self songPosition];
     NSImage *playIcon = [NSImage imageWithSystemSymbolName:[song[@"playing"] boolValue] ? @"pause.fill" : @"play.fill" accessibilityDescription:@"Play or pause"];
+    self.bar.musicChip.title.stringValue = song[@"title"] ?: @"";
+    self.bar.musicChip.equalizer.playing = [song[@"playing"] boolValue];
+    self.card.mediaStrip.hidden = !song;
     for (Panel *p in self.panels) {
-        BOOL open = p.card ? song != nil : (self.mediaOpen && song && !self.ask);
-        p.mediaStrip.hidden = !open;
-        p.musicButton.hidden = p.card || !song || open || self.ask;
-        if (!p.card && open) p.stats.hidden = YES;
-        if (!p.card) p.info.hidden = open;
-        if (!open) continue;
+        if (p.mediaStrip.hidden) continue;
         NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:song[@"title"] ?: @""
             attributes:@{NSFontAttributeName: p.song.font, NSForegroundColorAttributeName: NSColor.whiteColor}];
         if ([song[@"artist"] length])
