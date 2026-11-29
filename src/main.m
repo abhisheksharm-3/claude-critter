@@ -16,6 +16,19 @@ static const NSTimeInterval kDoneHold = 12;
 /** A finished turn at least this long earns confetti. */
 static const NSTimeInterval kPartyAfter = 300;
 
+/** True on Macs that have a Touch Bar; the private Touch Bar API exists everywhere, so this asks the hardware. */
+static BOOL hasTouchBarHardware(void) {
+    CFMutableDictionaryRef match = IOServiceMatching("IOHIDDevice");
+    CFDictionarySetValue(match, CFSTR(kIOPropertyMatchKey), (__bridge CFDictionaryRef)@{@"Product": @"TouchBarUserDevice"});
+    io_iterator_t found = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, match, &found) != KERN_SUCCESS) return NO;
+    io_object_t device = IOIteratorNext(found);
+    BOOL present = device != 0;
+    if (device) IOObjectRelease(device);
+    IOObjectRelease(found);
+    return present;
+}
+
 @interface NSTouchBarItem (Private)
 + (void)addSystemTrayItem:(NSTouchBarItem *)item;
 @end
@@ -81,6 +94,25 @@ static void slideIn(NSView *view, CGFloat dx, CGFloat dy) {
     group.duration = 0.3;
     group.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     [view.layer addAnimation:group forKey:@"slideIn"];
+}
+
+/** Slides a view away toward (dx, 0) while fading it out, then runs done; the reverse of slideIn. */
+static void slideOut(NSView *view, CGFloat dx, void (^done)(void)) {
+    view.wantsLayer = YES;
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:done];
+    CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform.translation"];
+    move.toValue = [NSValue valueWithSize:reduceMotion() ? NSZeroSize : NSMakeSize(dx, 0)];
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.toValue = @0;
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[move, fade];
+    group.duration = 0.22;
+    group.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+    group.fillMode = kCAFillModeForwards;
+    group.removedOnCompletion = NO;
+    [view.layer addAnimation:group forKey:@"slideOut"];
+    [CATransaction commit];
 }
 
 /**
@@ -468,7 +500,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 
 @end
 
-/** A thin rounded fill bar for context usage. */
+/** A meter made of pixel blocks: filled ones in the meter's colour, the rest faint. Matches the pixel seek bar. */
 @interface Bar : NSView
 @property CGFloat fraction;
 @property NSColor *color;
@@ -477,12 +509,19 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 @implementation Bar
 - (NSSize)intrinsicContentSize { return NSMakeSize(34, 5); }
 - (void)drawRect:(NSRect)dirty {
-    [[NSColor colorWithWhite:1 alpha:0.18] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:2 yRadius:2] fill];
-    NSRect fill = self.bounds;
-    fill.size.width *= MAX(0, MIN(1, self.fraction));
-    [(self.color ?: NSColor.whiteColor) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:2 yRadius:2] fill];
+    const CGFloat block = 2.5, gap = 1;
+    NSInteger count = MAX(1, (NSInteger)((self.bounds.size.width + gap) / (block + gap)));
+    NSInteger filled = (NSInteger)round(MAX(0, MIN(1, self.fraction)) * count);
+    if (self.fraction > 0 && filled == 0) filled = 1;
+    NSColor *empty = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *a) {
+        BOOL dark = [a bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+        return dark ? [NSColor colorWithWhite:1 alpha:0.16] : [NSColor colorWithWhite:0 alpha:0.14];
+    }];
+    for (NSInteger i = 0; i < count; i++) {
+        [(i < filled ? (self.color ?: NSColor.whiteColor) : empty) setFill];
+        NSRect cell = NSMakeRect(i * (block + gap), 0, block, self.bounds.size.height);
+        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:0.8 yRadius:0.8] fill];
+    }
 }
 @end
 
@@ -600,6 +639,18 @@ static const NSTimeInterval kHoldToAllow = 0.7;
 static NSColor *coral(CGFloat alpha) { return rgb(0xD97757, alpha); }
 static NSColor *cream(CGFloat alpha) { return rgb(0xF5E6D3, alpha); }
 
+/** A colour that follows the system theme: one value in light mode, another in dark. */
+static NSColor *adaptive(int light, int dark, CGFloat alpha) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        BOOL isDark = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+        return rgb(isDark ? dark : light, alpha);
+    }];
+}
+static NSColor *popInk(void) { return adaptive(0x2B2622, 0xF4EFE9, 1); }
+static NSColor *popDim(void) { return adaptive(0x2B2622, 0xF4EFE9, 0.58); }
+static NSColor *popPlate(CGFloat alpha) { return adaptive(0x2B2622, 0xFFFFFF, alpha); }
+static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
+
 /**
  * A seek bar made of pixel blocks that fill in coral as the song plays, with a cream playhead.
  * Tap or drag it, on the Touch Bar or with the mouse; it seeks when you let go.
@@ -617,26 +668,43 @@ static NSColor *cream(CGFloat alpha) { return rgb(0xF5E6D3, alpha); }
     return self;
 }
 
-- (NSSize)intrinsicContentSize { return NSMakeSize(150, 16); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(150, 18); }
 
+/**
+ * Draws a recessed pixel channel, the played part in coral shaded like the critter (light row on top, dark below),
+ * and a tiny pixel critter riding along as the playhead.
+ */
 - (void)drawRect:(NSRect)dirty {
-    const CGFloat block = 3, gap = 1.5, height = 5;
-    CGFloat y = (self.bounds.size.height - height) / 2, width = self.bounds.size.width - 6;
-    NSInteger count = (NSInteger)(width / (block + gap));
-    NSInteger filled = (NSInteger)round(MAX(0, MIN(1, self.fraction)) * count);
-    for (NSInteger i = 0; i < count; i++) {
-        CGFloat shade = count > 1 ? (CGFloat)i / (count - 1) : 0;
-        [(i < filled ? [coral(1) blendedColorWithFraction:shade * 0.35 ofColor:cream(1)] : [NSColor colorWithWhite:1 alpha:0.14]) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(3 + i * (block + gap), y, block, height) xRadius:1 yRadius:1] fill];
+    const CGFloat u = 2;
+    NSRect b = self.bounds;
+    CGFloat left = 7, width = b.size.width - 14, h = 4 * u, y = round((b.size.height - h) / 2);
+    CGFloat filled = round(MAX(0, MIN(1, self.fraction)) * width / u) * u;
+    [[NSColor colorWithWhite:0.5 alpha:0.28] setFill];
+    NSRectFill(NSMakeRect(left + u, y, width - 2 * u, h));
+    NSRectFill(NSMakeRect(left, y + u, width, h - 2 * u));
+    if (filled > 0) {
+        NSColor *body = coral(1), *light = [body blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor];
+        NSColor *dark = [body blendedColorWithFraction:0.3 ofColor:NSColor.blackColor];
+        [body setFill];
+        NSRectFill(NSMakeRect(left + u, y, MAX(0, filled - u), h));
+        NSRectFill(NSMakeRect(left, y + u, filled, h - 2 * u));
+        [light setFill];
+        NSRectFill(NSMakeRect(left + u, y + h - u, MAX(0, filled - u), u));
+        [dark setFill];
+        NSRectFill(NSMakeRect(left + u, y, MAX(0, filled - u), u));
     }
-    CGFloat headX = 3 + MIN(filled, count - 1) * (block + gap) - 1.5;
-    NSRect head = NSMakeRect(headX, y - 2.5, block + 3, height + 5);
-    [cream(1) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:head xRadius:2 yRadius:2] fill];
-    [coral(1) setStroke];
-    NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(head, 0.5, 0.5) xRadius:2 yRadius:2];
-    ring.lineWidth = 1;
-    [ring stroke];
+    [self drawRiderAt:left + filled centerY:y + h / 2];
+}
+
+/** The playhead: a little pixel critter, a touch bigger while being dragged. */
+- (void)drawRiderAt:(CGFloat)x centerY:(CGFloat)cy {
+    NSArray<NSString *> *rider = @[@".ooooo.", @"ohoooos", @"oeoooes", @"ooooooo", @".s.s.s."];
+    CGFloat p = self.dragging ? 2 : 1.7;
+    CGFloat w = rider.firstObject.length * p, top = round(cy + rider.count * p / 2 + 1);
+    NSColor *body = cream(1);
+    NSDictionary *palette = @{@"o": body, @"h": NSColor.whiteColor, @"s": [body blendedColorWithFraction:0.3 ofColor:coral(1)],
+                              @"e": rgb(0x2A1915, 1)};
+    drawSprite(rider, palette, round(x - w / 2), top, p);
 }
 
 - (void)followX:(CGFloat)x {
@@ -877,23 +945,7 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     return @{@"mood": @(MoodReady), @"title": @"Ready", @"sub": idleLine};
 }
 
-static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL action) {
-    NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label] target:target action:action];
-    b.toolTip = label;
-    return b;
-}
 
-/** A colour that follows the system theme: one value in light mode, another in dark. */
-static NSColor *adaptive(int light, int dark, CGFloat alpha) {
-    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
-        BOOL isDark = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
-        return rgb(isDark ? dark : light, alpha);
-    }];
-}
-static NSColor *popInk(void) { return adaptive(0x2B2622, 0xF4EFE9, 1); }
-static NSColor *popDim(void) { return adaptive(0x2B2622, 0xF4EFE9, 0.58); }
-static NSColor *popPlate(CGFloat alpha) { return adaptive(0x2B2622, 0xFFFFFF, alpha); }
-static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
 
 /** The song's album art with softly rounded corners; a pixel music note stands in until the cover arrives. */
 @interface CoverArt : NSView
@@ -996,14 +1048,14 @@ static NSArray<NSColor *> *coverPalette(NSImage *cover) {
 
 - (void)viewDidChangeEffectiveAppearance { self.needsDisplay = YES; }
 
-/** Dissolves the glow into the Touch Bar's black at every edge, so the colour never ends in a visible line. */
+/** Dissolves the glow gradually into the Touch Bar's black at both ends, so the colour never ends in a visible line. */
 - (void)fadeEdgesInto:(NSRect)b {
-    NSGradient *fade = [[NSGradient alloc] initWithColors:@[NSColor.blackColor, [NSColor colorWithWhite:0 alpha:0]]];
-    CGFloat side = MIN(90, b.size.width / 5), cap = b.size.height * 0.3;
+    NSArray *shades = @[NSColor.blackColor, [NSColor colorWithWhite:0 alpha:0.55], [NSColor colorWithWhite:0 alpha:0.15], [NSColor colorWithWhite:0 alpha:0]];
+    CGFloat stops[] = {0, 0.3, 0.65, 1};
+    NSGradient *fade = [[NSGradient alloc] initWithColors:shades atLocations:stops colorSpace:NSColorSpace.sRGBColorSpace];
+    CGFloat side = MIN(140, b.size.width / 6);
     [fade drawInRect:NSMakeRect(0, 0, side, b.size.height) angle:0];
     [fade drawInRect:NSMakeRect(NSMaxX(b) - side, 0, side, b.size.height) angle:180];
-    [fade drawInRect:NSMakeRect(0, 0, b.size.width, cap) angle:90];
-    [fade drawInRect:NSMakeRect(0, NSMaxY(b) - cap, b.size.width, cap) angle:270];
 }
 
 @end
@@ -1047,22 +1099,124 @@ static Glow *glowBehind(NSView *view, CGFloat radius) {
 
 @end
 
+/** Pixel-art icons for the controls, drawn in the critter's style; 'X' marks a pixel. */
+static NSDictionary<NSString *, NSArray<NSString *> *> *pixelIcons(void) {
+    static NSDictionary *icons;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        icons = @{
+            @"sun": @[@"X...X...X", @".X.....X.", @"...XXX...", @"..XXXXX..", @"X.XXXXX.X", @"..XXXXX..", @"...XXX...", @".X.....X.", @"X...X...X"],
+            @"speaker": @[@"...X.....", @"..XX..X..", @"XXXX...X.", @"XXXX.X.X.", @"XXXX.X.X.", @"XXXX...X.", @"..XX..X..", @"...X....."],
+            @"muted": @[@"...X.....", @"..XX.....", @"XXXX.X.X.", @"XXXX..X..", @"XXXX.X.X.", @"XXXX.....", @"..XX.....", @"...X....."],
+            @"previous": @[@"...X...X", @"..XX..XX", @".XXX.XXX", @"XXXXXXXX", @".XXX.XXX", @"..XX..XX", @"...X...X"],
+            @"next": @[@"X...X...", @"XX..XX..", @"XXX.XXX.", @"XXXXXXXX", @"XXX.XXX.", @"XX..XX..", @"X...X..."],
+            @"play": @[@"X......", @"XXX....", @"XXXXX..", @"XXXXXXX", @"XXXXX..", @"XXX....", @"X......"],
+            @"pause": @[@"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX"],
+            @"down": @[@"X.....X", @".X...X.", @"..X.X..", @"...X..."],
+            @"close": @[@"X...X", @".X.X.", @"..X..", @".X.X.", @"X...X"],
+        };
+    });
+    return icons;
+}
+
+/**
+ * A button drawn as a pixel-art icon, optionally on a rounded coral plate. It works with a finger on the Touch Bar and
+ * with the mouse, dims while pressed, and sends its action when let go.
+ */
+@interface PixelButton : NSView
+@property (nonatomic) NSString *icon;
+@property NSColor *ink, *plate;
+@property CGFloat unit, width;
+@property (weak) id target;
+@property SEL action;
+@property (copy) NSString *sid;
+@property BOOL pressed;
+@end
+
+@implementation PixelButton
+
++ (instancetype)icon:(NSString *)icon width:(CGFloat)width target:(id)target action:(SEL)action {
+    PixelButton *b = [PixelButton new];
+    b.icon = icon;
+    b.width = width;
+    b.target = target;
+    b.action = action;
+    b.unit = 2;
+    b.ink = cream(0.9);
+    b.allowedTouchTypes = NSTouchTypeMaskDirect;
+    return b;
+}
+
+- (void)setIcon:(NSString *)icon { _icon = icon; self.needsDisplay = YES; }
+- (NSSize)intrinsicContentSize { return NSMakeSize(self.width ?: 30, 30); }
+
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds;
+    if (self.plate) [self drawPixelPlateIn:b];
+    NSArray<NSString *> *rows = pixelIcons()[self.icon];
+    CGFloat u = self.unit, w = rows.firstObject.length * u, h = rows.count * u;
+    CGFloat x0 = round((b.size.width - w) / 2), top = round((b.size.height + h) / 2);
+    [[self.ink colorWithAlphaComponent:self.pressed ? 0.5 : self.ink.alphaComponent] setFill];
+    [rows enumerateObjectsUsingBlock:^(NSString *row, NSUInteger y, BOOL *stop) {
+        for (NSUInteger x = 0; x < row.length; x++)
+            if ([row characterAtIndex:x] == 'X') NSRectFill(NSMakeRect(x0 + x * u, top - (y + 1) * u, u, u));
+    }];
+}
+
+/**
+ * A coral block shaded like the critter's body: corners notched a pixel in, a lighter row along the top, a darker row
+ * along the bottom. Pressing sinks it a pixel and drops the shadow.
+ */
+- (void)drawPixelPlateIn:(NSRect)b {
+    const CGFloat u = 2;
+    CGFloat h = MIN(26, b.size.height - 2), w = b.size.width - 2 * u;
+    CGFloat x = round((b.size.width - w) / 2), y = round((b.size.height - h) / 2) - (self.pressed ? u / 2 : 0);
+    NSColor *body = self.plate, *light = [self.plate blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor];
+    NSColor *dark = [self.plate blendedColorWithFraction:0.3 ofColor:NSColor.blackColor];
+    [(self.pressed ? body : dark) setFill];
+    NSRectFill(NSMakeRect(x + u, y, w - 2 * u, u));
+    [body setFill];
+    NSRectFill(NSMakeRect(x, y + u, w, h - 2 * u));
+    NSRectFill(NSMakeRect(x + u, y + u, w - 2 * u, h - u));
+    [light setFill];
+    NSRectFill(NSMakeRect(x + u, y + h - u, w - 2 * u, u));
+    NSRectFill(NSMakeRect(x, y + h - 2 * u, u, u));
+    [dark setFill];
+    NSRectFill(NSMakeRect(x + w - u, y + u, u, u));
+}
+
+- (void)press:(BOOL)down {
+    self.pressed = down;
+    self.needsDisplay = YES;
+}
+
+- (void)fire {
+    [self press:NO];
+    if (self.target && self.action) [NSApp sendAction:self.action to:self.target from:self];
+}
+
+- (void)touchesBeganWithEvent:(NSEvent *)event { [self press:YES]; }
+- (void)touchesEndedWithEvent:(NSEvent *)event { [self fire]; }
+- (void)touchesCancelledWithEvent:(NSEvent *)event { [self press:NO]; }
+- (void)mouseDown:(NSEvent *)event { [self press:YES]; }
+- (void)mouseUp:(NSEvent *)event { [self fire]; }
+
+@end
+
 /** Previous / play-pause / next, with play-pause as the one coral button; returns the stack and hands back play-pause. */
-static NSStackView *transportControls(id target, CGFloat width, NSButton *__strong *playPause) {
-    NSButton *previous = symbolButton(@"backward.fill", @"Previous track", target, @selector(mediaPrevious));
-    NSButton *next = symbolButton(@"forward.fill", @"Next track", target, @selector(mediaNext));
-    for (NSButton *b in @[previous, next]) {
-        b.bordered = NO;
-        b.contentTintColor = width > 40 ? cream(0.9) : popInk();
-    }
-    NSButton *play = symbolButton(@"play.fill", @"Play or pause", target, @selector(mediaPlayPause));
-    play.bezelColor = coral(1);
-    play.contentTintColor = NSColor.whiteColor;
-    if (width <= 40) play.bezelStyle = NSBezelStyleCircular;
+static NSStackView *transportControls(id target, CGFloat width, PixelButton *__strong *playPause) {
+    BOOL touchBar = width > 40;
+    NSColor *ink = touchBar ? cream(0.9) : popInk();
+    PixelButton *previous = [PixelButton icon:@"previous" width:width target:target action:@selector(mediaPrevious)];
+    PixelButton *next = [PixelButton icon:@"next" width:width target:target action:@selector(mediaNext)];
+    PixelButton *play = [PixelButton icon:@"play" width:width target:target action:@selector(mediaPlayPause)];
+    previous.ink = next.ink = ink;
+    play.ink = NSColor.whiteColor;
+    play.plate = coral(1);
+    if (!touchBar) previous.unit = next.unit = play.unit = 1.5;
     *playPause = play;
     NSStackView *controls = [NSStackView stackViewWithViews:@[previous, play, next]];
-    controls.spacing = width > 40 ? 2 : 4;
-    for (NSButton *b in controls.arrangedSubviews) [b.widthAnchor constraintEqualToConstant:width].active = YES;
+    controls.spacing = touchBar ? 2 : 4;
     return controls;
 }
 
@@ -1200,7 +1354,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @interface MusicCard : NSView
 @property CoverArt *art;
 @property NSTextField *song, *time;
-@property NSButton *playPause;
+@property PixelButton *playPause;
 @property PixelSeek *seek;
 @property Glow *glow;
 @end
@@ -1214,7 +1368,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.song = label(systemFont(12, NSFontWeightSemibold), popInk());
     [self.song setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *line = [NSStackView stackViewWithViews:@[self.song]];
-    NSButton *play = nil;
+    PixelButton *play = nil;
     NSStackView *controls = transportControls(target, 26, &play);
     self.playPause = play;
     self.seek = [PixelSeek new];
@@ -1436,12 +1590,12 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 
 /** The Touch Bar's full-width status row, wired to the app's actions; the app owns the state and pushes values in. */
 @interface Panel : NSObject
-@property NSButton *playPause;
+@property PixelButton *playPause;
 @property MusicChip *musicChip;
 @property CoverArt *art;
 @property Glow *glow;
-@property NSStackView *volumeBox;
-@property NSButton *mute;
+@property NSStackView *volumeBox, *systemStrip, *brightnessGroup, *volumeGroup;
+@property PixelButton *mute;
 @property PixelSeek *volume, *brightness;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
@@ -1547,6 +1701,9 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.art = [CoverArt new];
     self.art.side = 20;
     self.song = label(systemFont(11, NSFontWeightSemibold), NSColor.whiteColor);
+    self.song.usesSingleLineMode = YES;
+    self.song.maximumNumberOfLines = 1;
+    self.song.cell.truncatesLastVisibleLine = YES;
     [self.song.widthAnchor constraintLessThanOrEqualToConstant:190].active = YES;
     [self.song.widthAnchor constraintGreaterThanOrEqualToConstant:110].active = YES;
     NSStackView *nowPlaying = [NSStackView stackViewWithViews:@[self.art, self.song]];
@@ -1561,10 +1718,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     NSStackView *timeline = [NSStackView stackViewWithViews:@[self.seek, self.songTime]];
     timeline.spacing = 8;
 
-    NSButton *close = symbolButton(@"xmark", @"Close music controls", target, @selector(toggleMedia));
-    close.bordered = NO;
-    close.contentTintColor = cream(0.45);
-    [close.widthAnchor constraintEqualToConstant:30].active = YES;
+    PixelButton *close = [PixelButton icon:@"close" width:30 target:target action:@selector(toggleMedia)];
+    close.ink = cream(0.45);
     self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, controls, timeline, close]];
     self.mediaStrip.spacing = 10;
     self.mediaStrip.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 4);
@@ -1572,38 +1727,41 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 }
 
 /**
- * Full-width mode's stand-in for the Control Strip it hides: brightness and volume sliders, mute, and ⌄ to tuck the bar away
- * so the current app's own Touch Bar comes back.
+ * Full-width mode's stand-in for the Control Strip it hides: ☀︎ opens a brightness slider, 🔊 a volume slider with mute,
+ * and ⌄ tucks the bar away so the current app's own Touch Bar comes back.
  */
 - (void)buildVolumeWithTarget:(id)target {
-    self.mute = symbolButton(@"speaker.wave.2.fill", @"Mute", target, @selector(toggleMute));
-    self.mute.bordered = NO;
-    self.mute.contentTintColor = cream(0.9);
-    [self.mute.widthAnchor constraintEqualToConstant:34].active = YES;
-    self.volume = [PixelSeek new];
-    [self.volume.widthAnchor constraintEqualToConstant:80].active = YES;
-    __weak id weakTarget = target;
-    self.volume.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setVolumeFraction:) withObject:@(fraction)]; };
-    NSImageView *sun = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"sun.max.fill" accessibilityDescription:@"Brightness"]];
-    sun.contentTintColor = cream(0.9);
-    self.brightness = [PixelSeek new];
-    [self.brightness.widthAnchor constraintEqualToConstant:80].active = YES;
-    self.brightness.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setBrightnessFraction:) withObject:@(fraction)]; };
-    NSButton *tuck = symbolButton(@"chevron.down", @"Show the app's Touch Bar", target, @selector(toggleBar));
-    tuck.bordered = NO;
-    tuck.contentTintColor = cream(0.5);
-    [tuck.widthAnchor constraintEqualToConstant:30].active = YES;
-    self.volumeBox = [NSStackView stackViewWithViews:@[sun, self.brightness, self.mute, self.volume, tuck]];
-    self.volumeBox.spacing = 4;
-    [self.volumeBox setCustomSpacing:14 afterView:self.brightness];
+    PixelButton *tuck = [PixelButton icon:@"down" width:32 target:target action:@selector(toggleBar)];
+    tuck.ink = cream(0.5);
+    self.volumeBox = [NSStackView stackViewWithViews:@[[PixelButton icon:@"sun" width:34 target:target action:@selector(toggleBrightness)],
+                                                      [PixelButton icon:@"speaker" width:34 target:target action:@selector(toggleVolume)], tuck]];
+    self.volumeBox.spacing = 2;
     self.volumeBox.hidden = YES;
+
+    __weak id weakTarget = target;
+    PixelButton *sun = [PixelButton icon:@"sun" width:30 target:nil action:NULL];
+    self.brightness = [PixelSeek new];
+    [self.brightness.widthAnchor constraintEqualToConstant:300].active = YES;
+    self.brightness.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setBrightnessFraction:) withObject:@(fraction)]; };
+    self.mute = [PixelButton icon:@"speaker" width:34 target:target action:@selector(toggleMute)];
+    self.volume = [PixelSeek new];
+    [self.volume.widthAnchor constraintEqualToConstant:300].active = YES;
+    self.volume.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setVolumeFraction:) withObject:@(fraction)]; };
+    PixelButton *close = [PixelButton icon:@"close" width:30 target:target action:@selector(closeSystemControls)];
+    close.ink = cream(0.45);
+    self.brightnessGroup = [NSStackView stackViewWithViews:@[sun, self.brightness]];
+    self.volumeGroup = [NSStackView stackViewWithViews:@[self.mute, self.volume]];
+    self.brightnessGroup.spacing = self.volumeGroup.spacing = 8;
+    self.systemStrip = [NSStackView stackViewWithViews:@[self.brightnessGroup, self.volumeGroup, close]];
+    self.systemStrip.spacing = 12;
+    self.systemStrip.hidden = YES;
 }
 
 /** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
 - (NSView *)rowLayout {
     self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
     self.info.spacing = 12;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls, self.volumeBox]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.systemStrip, self.askControls, self.volumeBox]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
     [row setCustomSpacing:4 afterView:self.stats];
@@ -1661,6 +1819,52 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 
 @end
 
+/** A pixel-style switch with its label: a blocky track that turns coral and slides its knob across when on. */
+@interface PixelToggle : NSView
+@property (nonatomic) BOOL on;
+@property NSTextField *title;
+@property (weak) id target;
+@property SEL action;
+@end
+
+@implementation PixelToggle
+
+- (instancetype)initWithTitle:(NSString *)title on:(BOOL)on target:(id)target action:(SEL)action {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    _on = on;
+    self.target = target;
+    self.action = action;
+    self.title = label(systemFont(11, NSFontWeightMedium), popDim());
+    self.title.stringValue = title;
+    self.title.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:self.title];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:34],
+        [self.title.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor],
+        [self.title.centerYAnchor constraintEqualToAnchor:self.centerYAnchor], [self.heightAnchor constraintEqualToConstant:18]]];
+    return self;
+}
+
+- (void)setOn:(BOOL)on { _on = on; self.needsDisplay = YES; }
+
+- (void)drawRect:(NSRect)dirty {
+    const CGFloat u = 2;
+    NSRect track = NSMakeRect(0, (self.bounds.size.height - 12) / 2, 26, 12);
+    [(self.on ? coral(1) : popPlate(0.18)) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:3 yRadius:3] fill];
+    CGFloat knobX = self.on ? NSMaxX(track) - 10 : NSMinX(track) + 2;
+    [(self.on ? NSColor.whiteColor : popInk()) setFill];
+    NSRectFill(NSMakeRect(knobX, NSMinY(track) + 2, 4 * u, 4 * u));
+}
+
+- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event {
+    self.on = !self.on;
+    if (self.target && self.action) [NSApp sendAction:self.action to:self.target from:self];
+}
+
+@end
+
 @interface App : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
 @property Critter *stripCritter;
 @property Panel *bar;
@@ -1690,6 +1894,9 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property BOOL pinned, hasTouchBar;
 @property NSDictionary *nowPlaying, *player;
 @property BOOL mediaOpen;
+@property NSString *systemOpen;
+@property NSHashTable<NSView *> *closing;
+@property NSTimeInterval systemTouchedAt;
 @property NSTimeInterval mediaTouchedAt, playerPolledAt;
 @end
 
@@ -1708,7 +1915,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"keepAwake": @YES}];
     [self listenForMusic];
     self.bar = [[Panel alloc] initWithTarget:self];
-    [self setUpTouchBar];
+    if (hasTouchBarHardware()) [self setUpTouchBar];
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"hideMenuBar"]) [self setUpMenuBar];
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) { [self frame]; }];
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { [self refresh]; }];
@@ -1785,9 +1992,9 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.footnote = label(systemFont(11, NSFontWeightRegular), popDim());
     NSBox *rule = [NSBox new];
     rule.boxType = NSBoxSeparator;
-    NSButton *fullWidth = [NSButton checkboxWithTitle:@"Full-width Touch Bar (hides ✕ and Control Strip, adds volume)" target:self action:@selector(toggleFullWidth:)];
-    fullWidth.font = systemFont(11, NSFontWeightRegular);
-    fullWidth.state = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"] ? NSControlStateValueOn : NSControlStateValueOff;
+    PixelToggle *fullWidth = [[PixelToggle alloc] initWithTitle:@"Full-width Touch Bar: hides ✕ and the Control Strip, adds brightness and volume"
+                                                             on:[NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"]
+                                                         target:self action:@selector(toggleFullWidth:)];
     fullWidth.hidden = !self.hasTouchBar;
     self.list = [NSStackView stackViewWithViews:@[self.stage, self.rowsStack, self.musicCard, rule, self.meters, self.footnote, fullWidth]];
     self.list.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -1841,7 +2048,7 @@ static NSInteger urgency(NSDictionary *s) {
     BOOL busy = NO;
     for (NSDictionary *s in self.sessions) busy = busy || urgency(s) < 3;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (!busy || now - lastNudge < 20 || ![NSUserDefaults.standardUserDefaults boolForKey:@"keepAwake"]) return;
+    if (!self.hasTouchBar || !busy || now - lastNudge < 20 || ![NSUserDefaults.standardUserDefaults boolForKey:@"keepAwake"]) return;
     lastNudge = now;
     IOPMAssertionID assertion;
     IOPMAssertionDeclareUserActivity(CFSTR("Claude Code is working"), kIOPMUserActiveLocal, &assertion);
@@ -2140,7 +2347,10 @@ static NSInteger urgency(NSDictionary *s) {
         c.mood = mood;
         c.prop = prop;
     }
-    BOOL mediaShowing = self.mediaOpen && self.player && !ask;
+    BOOL fullWidth = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"];
+    if (self.systemOpen && NSProcessInfo.processInfo.systemUptime - self.systemTouchedAt > 15) self.systemOpen = nil;
+    BOOL systemShowing = fullWidth && self.systemOpen && !ask;
+    BOOL mediaShowing = self.mediaOpen && self.player && !ask && !systemShowing;
     BOOL titleChanged = ![self.bar.title.stringValue isEqualToString:title];
     BOOL subChanged = ![self.activityText isEqualToString:sub];
     if (![ask[@"id"] isEqual:self.ask[@"id"]]) for (Panel *p in self.panels) [p.allow reset];
@@ -2153,14 +2363,47 @@ static NSInteger urgency(NSDictionary *s) {
         if (subChanged && !sessionChanged) slideIn(p.subtitle, 0, -7);
         p.askControls.hidden = !ask;
         p.allow.hidden = ![ask[@"allowable"] boolValue];
-        p.stats.hidden = ask || self.expandedLine || mediaShowing;
-        p.info.hidden = mediaShowing;
-        p.mediaStrip.hidden = !mediaShowing;
-        p.musicChip.hidden = !self.player || mediaShowing || ask;
+        [self showStrip:p.mediaStrip visible:mediaShowing];
+        [self showStrip:p.systemStrip visible:systemShowing];
+        BOOL stripOut = mediaShowing || systemShowing || self.closing.count;
+        p.stats.hidden = ask || self.expandedLine || stripOut;
+        p.info.hidden = stripOut;
+        if (self.systemOpen) {
+            p.brightnessGroup.hidden = ![self.systemOpen isEqual:@"brightness"];
+            p.volumeGroup.hidden = ![self.systemOpen isEqual:@"volume"];
+        }
+        p.volumeBox.hidden = !fullWidth || systemShowing;
+        p.musicChip.hidden = !self.player || stripOut || ask;
     }
     self.activityText = sub;
     self.ask = ask;
     [self reactOnceTo:s mood:mood];
+}
+
+/**
+ * Shows a music or brightness/volume strip at once, but hides it by sliding it out first, then brings the status and
+ * stats back in, so closing mirrors opening instead of snapping.
+ */
+- (void)showStrip:(NSView *)strip visible:(BOOL)visible {
+    if (!self.closing) self.closing = [NSHashTable weakObjectsHashTable];
+    if (visible) {
+        if ([self.closing containsObject:strip]) {
+            [strip.layer removeAnimationForKey:@"slideOut"];
+            [self.closing removeObject:strip];
+        }
+        strip.hidden = NO;
+        return;
+    }
+    if (strip.hidden || [self.closing containsObject:strip]) return;
+    [self.closing addObject:strip];
+    slideOut(strip, 24, ^{
+        if (![self.closing containsObject:strip]) return;
+        [self.closing removeObject:strip];
+        strip.hidden = YES;
+        [strip.layer removeAnimationForKey:@"slideOut"];
+        [self refresh];
+        for (NSView *v in @[self.bar.info, self.bar.stats]) if (!v.hidden) slideIn(v, -18, 0);
+    });
 }
 
 /** Pops the bar up for each new permission prompt, and throws confetti when a long turn finishes, once per event. */
@@ -2401,6 +2644,7 @@ static BOOL playerRunning(NSString *app) {
 
 - (void)toggleMedia {
     self.mediaOpen = !self.mediaOpen;
+    if (self.mediaOpen) self.systemOpen = nil;
     self.mediaTouchedAt = NSProcessInfo.processInfo.systemUptime;
     if (self.mediaOpen && self.player) [self askPlayer:self.player[@"app"]];
     if (self.mediaOpen) slideIn(self.bar.mediaStrip, 24, 0);
@@ -2427,11 +2671,14 @@ static BOOL playerRunning(NSString *app) {
 
 /** The song as one line: the title in the given colour, then the artist in soft coral. */
 static NSAttributedString *songTitle(NSDictionary *song, NSFont *font, NSColor *ink, NSColor *artistInk) {
+    NSMutableParagraphStyle *oneLine = [NSMutableParagraphStyle new];
+    oneLine.lineBreakMode = NSLineBreakByTruncatingTail;
     NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:song[@"title"] ?: @""
-        attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: ink}];
+        attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: ink, NSParagraphStyleAttributeName: oneLine}];
     if ([song[@"artist"] length])
         [line appendAttributedString:[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:song[@"artist"]]
-            attributes:@{NSFontAttributeName: systemFont(font.pointSize, NSFontWeightMedium), NSForegroundColorAttributeName: artistInk}]];
+            attributes:@{NSFontAttributeName: systemFont(font.pointSize, NSFontWeightMedium), NSForegroundColorAttributeName: artistInk,
+                         NSParagraphStyleAttributeName: oneLine}]];
     return line;
 }
 
@@ -2495,7 +2742,7 @@ static NSImage *thumbnail(NSImage *cover) {
     if (song) [self fetchArtwork];
     double duration = [song[@"duration"] doubleValue], position = [self songPosition];
     BOOL playing = [song[@"playing"] boolValue];
-    NSImage *playIcon = [NSImage imageWithSystemSymbolName:playing ? @"pause.fill" : @"play.fill" accessibilityDescription:@"Play or pause"];
+    NSString *playIcon = playing ? @"pause" : @"play";
     NSString *times = duration ? [NSString stringWithFormat:@"%@ / %@", clockTime(position), clockTime(duration)] : clockTime(position);
     CGFloat fraction = duration ? position / duration : 0;
 
@@ -2515,7 +2762,7 @@ static NSImage *thumbnail(NSImage *cover) {
         p.song.attributedStringValue = songTitle(song, p.song.font, NSColor.whiteColor, rgb(0xF0A58A, 1));
         p.art.image = self.artwork;
         p.art.needsDisplay = YES;
-        p.playPause.image = playIcon;
+        p.playPause.icon = playIcon;
         if (!p.seek.dragging) p.seek.fraction = fraction;
         p.seek.needsDisplay = YES;
         p.songTime.stringValue = times;
@@ -2527,7 +2774,7 @@ static NSImage *thumbnail(NSImage *cover) {
     card.song.attributedStringValue = songTitle(song, card.song.font, popInk(), popCoralInk());
     card.art.image = self.artwork;
     card.art.needsDisplay = YES;
-    card.playPause.image = playIcon;
+    card.playPause.icon = playIcon;
     if (!card.seek.dragging) card.seek.fraction = fraction;
     card.seek.needsDisplay = YES;
     card.time.stringValue = times;
@@ -2640,11 +2887,9 @@ static NSString *volumeScript(NSString *command) {
     return err ? nil : result.stringValue ?: @"";
 }
 
-/** Shows the volume controls only in full-width mode, reading the current level and mute state. */
+/** Reads the current brightness, volume and mute state into the open brightness-and-volume strip. */
 - (void)showVolume {
-    BOOL full = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"];
-    self.bar.volumeBox.hidden = !full;
-    if (!full) return;
+    if (!self.systemOpen) return;
     [self showBrightness];
     if (self.bar.volume.dragging) return;
     NSArray<NSString *> *state = [volumeScript(@"set s to get volume settings\nreturn ((output volume of s) as string) & \",\" & ((output muted of s) as string)")
@@ -2653,8 +2898,7 @@ static NSString *volumeScript(NSString *command) {
     BOOL muted = [state[1] isEqual:@"true"];
     self.bar.volume.fraction = muted ? 0 : state[0].doubleValue / 100;
     self.bar.volume.needsDisplay = YES;
-    NSString *icon = muted ? @"speaker.slash.fill" : state[0].doubleValue < 34 ? @"speaker.wave.1.fill" : @"speaker.wave.2.fill";
-    self.bar.mute.image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:@"Mute"];
+    self.bar.mute.icon = muted ? @"muted" : @"speaker";
 }
 
 /** DFRFoundation's Control Strip presence call, looked up once. */
@@ -2695,24 +2939,47 @@ static void *displayServices(const char *symbol) {
 }
 
 - (void)setBrightnessFraction:(NSNumber *)fraction {
+    self.systemTouchedAt = NSProcessInfo.processInfo.systemUptime;
     int (*set)(CGDirectDisplayID, float) = displayServices("DisplayServicesSetBrightness");
     if (set) set(builtInDisplay(), MAX(0.02, fraction.floatValue));
     [self showBrightness];
 }
 
 - (void)setVolumeFraction:(NSNumber *)fraction {
+    self.systemTouchedAt = NSProcessInfo.processInfo.systemUptime;
     volumeScript([NSString stringWithFormat:@"set volume output volume %.0f without output muted", fraction.doubleValue * 100]);
     [self showVolume];
 }
 
+- (void)toggleBrightness { [self openSystemControl:@"brightness"]; }
+- (void)toggleVolume { [self openSystemControl:@"volume"]; }
+
+- (void)closeSystemControls {
+    self.systemOpen = nil;
+    [self refresh];
+}
+
+/** Opens just the control that was tapped, brightness or volume; tapping the same one again closes it. */
+- (void)openSystemControl:(NSString *)which {
+    self.systemOpen = [self.systemOpen isEqual:which] ? nil : which;
+    self.systemTouchedAt = NSProcessInfo.processInfo.systemUptime;
+    if (self.systemOpen) {
+        self.mediaOpen = NO;
+        [self showVolume];
+        slideIn(self.bar.systemStrip, 24, 0);
+    }
+    [self refresh];
+}
+
 - (void)toggleMute {
+    self.systemTouchedAt = NSProcessInfo.processInfo.systemUptime;
     volumeScript(@"set volume output muted (not (output muted of (get volume settings)))");
     [self showVolume];
 }
 
 /** Turns full-width mode on or off from the menu and re-presents the bar in the new layout. */
-- (void)toggleFullWidth:(NSButton *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:@"fullWidth"];
+- (void)toggleFullWidth:(PixelToggle *)sender {
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"fullWidth"];
     if (self.pinned) [NSTouchBar minimizeSystemModalTouchBar:self.modal];
     [self pin];
 }
