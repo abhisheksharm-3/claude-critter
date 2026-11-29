@@ -2892,12 +2892,21 @@ static NSString *lastAssistantText(NSString *path) {
     [self refresh];
 }
 
+/**
+ * Opens a changed file in a text editor. The paths come from Claude's tool calls, so anything that is not a plain
+ * existing file, or whose type would run something when opened, is refused, and nothing is opened with its default app.
+ */
 - (void)openFile:(NSString *)path {
+    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSSet *launchable = [NSSet setWithArray:@[@"app", @"command", @"terminal", @"tool", @"fileloc", @"inetloc", @"webloc",
+                                              @"workflow", @"action", @"pkg", @"mpkg", @"dmg", @"scpt", @"applescript"]];
+    if (!path.isAbsolutePath || ![attributes.fileType isEqual:NSFileTypeRegular] ||
+        [launchable containsObject:path.pathExtension.lowercaseString] || [NSWorkspace.sharedWorkspace isFilePackageAtPath:path]) return;
     NSURL *zed = [NSURL fileURLWithPath:@"/Applications/Zed.app/Contents/MacOS/cli"];
     if ([NSFileManager.defaultManager isExecutableFileAtPath:zed.path])
-        [NSTask launchedTaskWithExecutableURL:zed arguments:@[path] error:nil terminationHandler:nil];
+        [NSTask launchedTaskWithExecutableURL:zed arguments:@[@"--", path] error:nil terminationHandler:nil];
     else
-        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
+        [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/usr/bin/open"] arguments:@[@"-t", @"--", path] error:nil terminationHandler:nil];
 }
 
 /** Pops the bar up for each new permission prompt, and throws confetti when a long turn finishes, once per event. */
