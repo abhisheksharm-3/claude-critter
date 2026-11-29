@@ -275,27 +275,28 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     [glow drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:area] relativeCenterPosition:NSZeroPoint];
 }
 
-/** A thin rounded track around the critter, filled clockwise from the top by context use. */
+/**
+ * A frame of pixel blocks around the critter with notched corners, filling block by block clockwise from the top
+ * centre as context is used; the rest of the blocks stay faint.
+ */
 - (void)drawRing {
-    NSRect r = NSInsetRect(self.bounds, 1, 1);
-    CGFloat radius = 7;
-    NSBezierPath *path = [NSBezierPath bezierPath];
-    [path moveToPoint:NSMakePoint(NSMidX(r), NSMaxY(r))];
-    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(r), NSMaxY(r)) toPoint:NSMakePoint(NSMaxX(r), NSMinY(r)) radius:radius];
-    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(r), NSMinY(r)) toPoint:NSMakePoint(NSMinX(r), NSMinY(r)) radius:radius];
-    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(r), NSMinY(r)) toPoint:NSMakePoint(NSMinX(r), NSMaxY(r)) radius:radius];
-    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(r), NSMaxY(r)) toPoint:NSMakePoint(NSMidX(r), NSMaxY(r)) radius:radius];
-    [path lineToPoint:NSMakePoint(NSMidX(r), NSMaxY(r))];
-    path.lineWidth = 1.5;
-    path.lineCapStyle = NSLineCapStyleRound;
-    [[NSColor colorWithWhite:1 alpha:0.12] setStroke];
-    [path stroke];
-    if (self.ring <= 0) return;
-    CGFloat length = 2 * (r.size.width + r.size.height) - (8 - 2 * M_PI) * radius;
-    CGFloat dash[2] = {length * MIN(1, self.ring), length};
-    [path setLineDash:dash count:2 phase:0];
-    [(self.ringColor ?: NSColor.whiteColor) setStroke];
-    [path stroke];
+    const CGFloat u = 2;
+    NSInteger cols = (NSInteger)(self.intrinsicContentSize.width / (self.scale ?: 1) / u), rows = 15;
+    NSMutableArray<NSValue *> *cells = [NSMutableArray new];
+    NSInteger mid = cols / 2;
+    for (NSInteger x = mid; x <= cols - 2; x++) [cells addObject:[NSValue valueWithPoint:NSMakePoint(x, rows - 1)]];
+    for (NSInteger y = rows - 2; y >= 1; y--) [cells addObject:[NSValue valueWithPoint:NSMakePoint(cols - 1, y)]];
+    for (NSInteger x = cols - 2; x >= 1; x--) [cells addObject:[NSValue valueWithPoint:NSMakePoint(x, 0)]];
+    for (NSInteger y = 1; y <= rows - 2; y++) [cells addObject:[NSValue valueWithPoint:NSMakePoint(0, y)]];
+    for (NSInteger x = 1; x < mid; x++) [cells addObject:[NSValue valueWithPoint:NSMakePoint(x, rows - 1)]];
+    NSInteger filled = (NSInteger)round(MAX(0, MIN(1, self.ring)) * cells.count);
+    if (self.ring > 0 && filled == 0) filled = 1;
+    NSColor *on = self.ringColor ?: NSColor.whiteColor, *off = [NSColor colorWithWhite:0.5 alpha:0.28];
+    [cells enumerateObjectsUsingBlock:^(NSValue *cell, NSUInteger i, BOOL *stop) {
+        NSPoint c = cell.pointValue;
+        [((NSInteger)i < filled ? on : off) setFill];
+        NSRectFill(NSMakeRect(c.x * u, c.y * u, u, u));
+    }];
 }
 
 /** Headphones while music plays: a dark band over the head and a cup on each side in a lighter shade of the body. */
@@ -500,25 +501,35 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 
 @end
 
-/** A meter made of pixel blocks: filled ones in the meter's colour, the rest faint. Matches the pixel seek bar. */
+/**
+ * A meter drawn like the pixel sliders: a recessed channel with notched corners, filled in the meter's colour and
+ * shaded like the critter (a lighter row on top, a darker one beneath).
+ */
 @interface Bar : NSView
 @property CGFloat fraction;
 @property NSColor *color;
 @end
 
 @implementation Bar
-- (NSSize)intrinsicContentSize { return NSMakeSize(34, 5); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(40, 8); }
 - (void)drawRect:(NSRect)dirty {
-    const CGFloat block = 2.5, gap = 1;
-    NSInteger count = MAX(1, (NSInteger)((self.bounds.size.width + gap) / (block + gap)));
-    NSInteger filled = (NSInteger)round(MAX(0, MIN(1, self.fraction)) * count);
-    if (self.fraction > 0 && filled == 0) filled = 1;
-    NSColor *empty = [NSColor colorWithWhite:0.5 alpha:0.3];
-    for (NSInteger i = 0; i < count; i++) {
-        [(i < filled ? (self.color ?: NSColor.whiteColor) : empty) setFill];
-        NSRect cell = NSMakeRect(i * (block + gap), 0, block, self.bounds.size.height);
-        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:0.8 yRadius:0.8] fill];
-    }
+    const CGFloat u = 2;
+    NSRect b = self.bounds;
+    CGFloat h = MIN(8, floor(b.size.height / u) * u), y = round((b.size.height - h) / 2), w = floor(b.size.width / u) * u;
+    CGFloat filled = round(MAX(0, MIN(1, self.fraction)) * w / u) * u;
+    if (self.fraction > 0 && filled < u) filled = u;
+    [[NSColor colorWithWhite:0.5 alpha:0.3] setFill];
+    NSRectFill(NSMakeRect(u, y, w - 2 * u, h));
+    NSRectFill(NSMakeRect(0, y + u, w, h - 2 * u));
+    if (filled <= 0) return;
+    NSColor *body = self.color ?: NSColor.whiteColor;
+    [body setFill];
+    NSRectFill(NSMakeRect(MIN(u, filled), y, MAX(0, filled - u), h));
+    NSRectFill(NSMakeRect(0, y + u, filled, h - 2 * u));
+    [[body blendedColorWithFraction:0.4 ofColor:NSColor.whiteColor] setFill];
+    NSRectFill(NSMakeRect(MIN(u, filled), y + h - u, MAX(0, filled - u), u));
+    [[body blendedColorWithFraction:0.3 ofColor:NSColor.blackColor] setFill];
+    NSRectFill(NSMakeRect(MIN(u, filled), y, MAX(0, filled - u), u));
 }
 @end
 
@@ -973,8 +984,8 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 @end
 
 /**
- * The three most vivid colours in a cover, for the ambient glow: near-black and near-white pixels are skipped unless the
- * cover has nothing else, and each pick differs in hue from the last. Falls back to Claude coral without a cover.
+ * The three most vivid colours in a cover, for the ambient glow, each differing in hue from the last. A cover with too
+ * little colour (black and white, grey, washed out) gets Claude's coral palette instead of a dull grey glow.
  */
 static NSArray<NSColor *> *coverPalette(NSImage *cover) {
     if (!cover) return @[coral(1), cream(1)];
@@ -988,9 +999,10 @@ static NSArray<NSColor *> *coverPalette(NSImage *cover) {
     for (NSInteger y = 0; y < 8; y++)
         for (NSInteger x = 0; x < 8; x++) [pixels addObject:[[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace]];
     NSArray<NSColor *> *vivid = [pixels filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSColor *c, NSDictionary *b) {
-        return c.brightnessComponent > 0.18 && !(c.saturationComponent < 0.12 && c.brightnessComponent > 0.9);
+        return c.brightnessComponent > 0.18 && c.saturationComponent > 0.18;
     }]];
-    NSArray<NSColor *> *pool = [(vivid.count ? vivid : pixels) sortedArrayUsingComparator:^NSComparisonResult(NSColor *a, NSColor *b) {
+    if (vivid.count < 3) return @[coral(1), rgb(0xE86A92, 1), cream(1)];
+    NSArray<NSColor *> *pool = [vivid sortedArrayUsingComparator:^NSComparisonResult(NSColor *a, NSColor *b) {
         CGFloat sa = a.saturationComponent * a.brightnessComponent, sb = b.saturationComponent * b.brightnessComponent;
         return sa > sb ? NSOrderedAscending : sa < sb ? NSOrderedDescending : NSOrderedSame;
     }];
