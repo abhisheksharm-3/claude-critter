@@ -593,6 +593,94 @@ static const NSTimeInterval kHoldToAllow = 0.7;
 
 @end
 
+
+/** Claude's warm coral, and the cream used for quiet controls beside it. */
+static NSColor *coral(CGFloat alpha) { return rgb(0xD97757, alpha); }
+static NSColor *cream(CGFloat alpha) { return rgb(0xF5E6D3, alpha); }
+
+/** Five pixel bars beside the song that bounce while it plays and rest low when paused. */
+@interface Equalizer : NSView
+@property BOOL playing;
+@property NSTimeInterval t;
+@end
+
+@implementation Equalizer
+- (NSSize)intrinsicContentSize { return NSMakeSize(17, 14); }
+- (void)drawRect:(NSRect)dirty {
+    for (int i = 0; i < 5; i++) {
+        CGFloat level = self.playing ? 0.35 + 0.65 * fabs(sin(self.t * (3.1 + i * 0.9) + i * 1.7)) : 0.2;
+        CGFloat h = MAX(2, round(level * 6) * 2);
+        [(i % 2 ? cream(0.9) : coral(1)) setFill];
+        NSRectFill(NSMakeRect(i * 3.5, 1, 2, h));
+    }
+}
+@end
+
+/**
+ * A seek bar made of pixel blocks that fill in coral as the song plays, with a cream playhead.
+ * Tap or drag it, on the Touch Bar or with the mouse; it seeks when you let go.
+ */
+@interface PixelSeek : NSView
+@property CGFloat fraction;
+@property BOOL dragging;
+@property (copy) void (^onSeek)(CGFloat fraction);
+@end
+
+@implementation PixelSeek
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) self.allowedTouchTypes = NSTouchTypeMaskDirect;
+    return self;
+}
+
+- (NSSize)intrinsicContentSize { return NSMakeSize(150, 16); }
+
+- (void)drawRect:(NSRect)dirty {
+    const CGFloat block = 3, gap = 1.5, height = 5;
+    CGFloat y = (self.bounds.size.height - height) / 2, width = self.bounds.size.width - 6;
+    NSInteger count = (NSInteger)(width / (block + gap));
+    NSInteger filled = (NSInteger)round(MAX(0, MIN(1, self.fraction)) * count);
+    for (NSInteger i = 0; i < count; i++) {
+        CGFloat shade = count > 1 ? (CGFloat)i / (count - 1) : 0;
+        [(i < filled ? [coral(1) blendedColorWithFraction:shade * 0.35 ofColor:cream(1)] : [NSColor colorWithWhite:1 alpha:0.14]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(3 + i * (block + gap), y, block, height) xRadius:1 yRadius:1] fill];
+    }
+    CGFloat headX = 3 + MIN(filled, count - 1) * (block + gap) - 1.5;
+    NSRect head = NSMakeRect(headX, y - 2.5, block + 3, height + 5);
+    [cream(1) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:head xRadius:2 yRadius:2] fill];
+    [coral(1) setStroke];
+    NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(head, 0.5, 0.5) xRadius:2 yRadius:2];
+    ring.lineWidth = 1;
+    [ring stroke];
+}
+
+- (void)followX:(CGFloat)x {
+    self.dragging = YES;
+    self.fraction = MAX(0, MIN(1, (x - 3) / (self.bounds.size.width - 6)));
+    self.needsDisplay = YES;
+}
+
+- (void)finish {
+    self.dragging = NO;
+    if (self.onSeek) self.onSeek(self.fraction);
+}
+
+- (CGFloat)touchX:(NSEvent *)event {
+    NSTouch *touch = [event touchesMatchingPhase:NSTouchPhaseAny inView:self].anyObject;
+    return [touch locationInView:self].x;
+}
+
+- (void)touchesBeganWithEvent:(NSEvent *)event { [self followX:[self touchX:event]]; }
+- (void)touchesMovedWithEvent:(NSEvent *)event { [self followX:[self touchX:event]]; }
+- (void)touchesEndedWithEvent:(NSEvent *)event { [self finish]; }
+- (void)touchesCancelledWithEvent:(NSEvent *)event { self.dragging = NO; }
+- (void)mouseDown:(NSEvent *)event { [self followX:[self convertPoint:event.locationInWindow fromView:nil].x]; }
+- (void)mouseDragged:(NSEvent *)event { [self followX:[self convertPoint:event.locationInWindow fromView:nil].x]; }
+- (void)mouseUp:(NSEvent *)event { [self finish]; }
+
+@end
+
 static NSTextField *label(NSFont *font, NSColor *color) {
     NSTextField *l = [NSTextField labelWithString:@""];
     l.font = font;
@@ -804,7 +892,8 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
 @property NSButton *musicButton, *playPause;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
-@property NSSlider *seek;
+@property PixelSeek *seek;
+@property Equalizer *equalizer;
 @property Critter *critter;
 @property Confetti *confetti;
 @property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
@@ -902,40 +991,60 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
 - (void)buildMediaWithTarget:(id)target {
     self.musicButton = symbolButton(@"music.note", @"Music controls", target, @selector(toggleMedia));
     self.musicButton.hidden = YES;
-    self.musicButton.contentTintColor = rgb(0xFF9EB5, 1);
-    [self.musicButton.widthAnchor constraintEqualToConstant:44].active = YES;
+    self.musicButton.bordered = NO;
+    self.musicButton.contentTintColor = coral(1);
+    [self.musicButton.widthAnchor constraintEqualToConstant:40].active = YES;
+
+    self.equalizer = [Equalizer new];
     self.song = label(systemFont(self.card ? 12 : 11, NSFontWeightSemibold), NSColor.whiteColor);
     [self.song.widthAnchor constraintLessThanOrEqualToConstant:self.card ? 300 : 190].active = YES;
     if (!self.card) [self.song.widthAnchor constraintGreaterThanOrEqualToConstant:110].active = YES;
+    NSStackView *nowPlaying = [NSStackView stackViewWithViews:@[self.equalizer, self.song]];
+    nowPlaying.spacing = 7;
+
+    NSButton *previous = symbolButton(@"backward.fill", @"Previous track", target, @selector(mediaPrevious));
+    NSButton *next = symbolButton(@"forward.fill", @"Next track", target, @selector(mediaNext));
+    for (NSButton *b in @[previous, next]) {
+        b.bordered = NO;
+        b.contentTintColor = cream(0.9);
+    }
     self.playPause = symbolButton(@"play.fill", @"Play or pause", target, @selector(mediaPlayPause));
-    self.seek = [NSSlider sliderWithValue:0 minValue:0 maxValue:1 target:target action:@selector(mediaSeek:)];
-    self.seek.continuous = NO;
-    [self.seek.widthAnchor constraintEqualToConstant:150].active = YES;
-    self.songTime = label(numberFont(10, NSFontWeightMedium), dimText());
+    self.playPause.bezelColor = coral(1);
+    self.playPause.contentTintColor = NSColor.whiteColor;
+    if (self.card) self.playPause.bezelStyle = NSBezelStyleCircular;
+
+    self.seek = [PixelSeek new];
+    __weak id weakTarget = target;
+    self.seek.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(seekToFraction:) withObject:@(fraction)]; };
+    self.songTime = label(numberFont(10, NSFontWeightMedium), cream(0.6));
     [self.songTime setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSMutableArray *views = [NSMutableArray arrayWithObjects:self.song,
-        symbolButton(@"backward.fill", @"Previous track", target, @selector(mediaPrevious)), self.playPause,
-        symbolButton(@"forward.fill", @"Next track", target, @selector(mediaNext)), self.seek, self.songTime, nil];
+
+    NSStackView *controls = [NSStackView stackViewWithViews:@[previous, self.playPause, next]];
+    controls.spacing = self.card ? 4 : 2;
+    for (NSButton *b in controls.arrangedSubviews) [b.widthAnchor constraintEqualToConstant:self.card ? 30 : 42].active = YES;
+    NSStackView *timeline = [NSStackView stackViewWithViews:@[self.seek, self.songTime]];
+    timeline.spacing = 8;
+
     if (self.card) {
-        NSStackView *controls = [NSStackView stackViewWithViews:[views subarrayWithRange:NSMakeRange(1, 5)]];
-        controls.spacing = 6;
-        for (NSButton *b in controls.arrangedSubviews) if ([b isKindOfClass:NSButton.class]) b.bordered = NO;
-        self.mediaStrip = [NSStackView stackViewWithViews:@[self.song, controls]];
+        NSStackView *row = [NSStackView stackViewWithViews:@[controls, timeline]];
+        row.spacing = 10;
+        self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, row]];
         self.mediaStrip.orientation = NSUserInterfaceLayoutOrientationVertical;
         self.mediaStrip.alignment = NSLayoutAttributeLeading;
-        self.mediaStrip.spacing = 4;
-        self.mediaStrip.wantsLayer = YES;
-        self.mediaStrip.layer.cornerRadius = 10;
-        self.mediaStrip.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.06].CGColor;
-        self.mediaStrip.edgeInsets = NSEdgeInsetsMake(8, 10, 8, 10);
-    } else {
-        [views addObject:symbolButton(@"xmark", @"Close music controls", target, @selector(toggleMedia))];
-        for (NSView *v in views)
-            if ([v isKindOfClass:NSButton.class]) [v.widthAnchor constraintEqualToConstant:46].active = YES;
-        self.mediaStrip = [NSStackView stackViewWithViews:views];
         self.mediaStrip.spacing = 6;
-        [self.mediaStrip setCustomSpacing:10 afterView:self.song];
+        self.mediaStrip.edgeInsets = NSEdgeInsetsMake(10, 12, 10, 12);
+    } else {
+        NSButton *close = symbolButton(@"xmark", @"Close music controls", target, @selector(toggleMedia));
+        close.bordered = NO;
+        close.contentTintColor = cream(0.45);
+        [close.widthAnchor constraintEqualToConstant:30].active = YES;
+        self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, controls, timeline, close]];
+        self.mediaStrip.spacing = 10;
+        self.mediaStrip.edgeInsets = NSEdgeInsetsMake(0, 10, 0, 4);
     }
+    self.mediaStrip.wantsLayer = YES;
+    self.mediaStrip.layer.cornerRadius = self.card ? 12 : 8;
+    self.mediaStrip.layer.backgroundColor = coral(self.card ? 0.10 : 0.12).CGColor;
     self.mediaStrip.hidden = YES;
 }
 
@@ -1594,6 +1703,10 @@ static NSInteger urgency(NSDictionary *s) {
     for (Panel *p in self.panels) {
         [p.confetti stepTo:now];
         [p.allow stepTo:now];
+        if (!p.mediaStrip.hidden) {
+            p.equalizer.t = now;
+            p.equalizer.needsDisplay = YES;
+        }
     }
     if (self.menuView) {
         self.menuView.dots.t = now;
@@ -1980,7 +2093,10 @@ static BOOL playerRunning(NSString *app) {
 - (void)mediaPlayPause { [self controlPlayer:@"playpause"]; }
 - (void)mediaNext { [self controlPlayer:@"next track"]; }
 - (void)mediaPrevious { [self controlPlayer:@"previous track"]; }
-- (void)mediaSeek:(NSSlider *)slider { [self controlPlayer:[NSString stringWithFormat:@"set player position to %.1f", slider.doubleValue]]; }
+- (void)seekToFraction:(NSNumber *)fraction {
+    double duration = [self.player[@"duration"] doubleValue];
+    if (duration) [self controlPlayer:[NSString stringWithFormat:@"set player position to %.1f", fraction.doubleValue * duration]];
+}
 
 /** Shows the ♪ button and media strip on each panel, re-reading the player every few seconds while controls are visible. */
 - (void)showMedia {
@@ -1994,7 +2110,6 @@ static BOOL playerRunning(NSString *app) {
         song = self.player;
     }
     double duration = [song[@"duration"] doubleValue], position = [self songPosition];
-    NSString *title = [song[@"artist"] length] ? [NSString stringWithFormat:@"%@ · %@", song[@"title"], song[@"artist"]] : song[@"title"];
     NSImage *playIcon = [NSImage imageWithSystemSymbolName:[song[@"playing"] boolValue] ? @"pause.fill" : @"play.fill" accessibilityDescription:@"Play or pause"];
     for (Panel *p in self.panels) {
         BOOL open = p.card ? song != nil : (self.mediaOpen && song && !self.ask);
@@ -2003,10 +2118,16 @@ static BOOL playerRunning(NSString *app) {
         if (!p.card && open) p.stats.hidden = YES;
         if (!p.card) p.info.hidden = open;
         if (!open) continue;
-        p.song.stringValue = title ?: @"";
+        NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:song[@"title"] ?: @""
+            attributes:@{NSFontAttributeName: p.song.font, NSForegroundColorAttributeName: NSColor.whiteColor}];
+        if ([song[@"artist"] length])
+            [line appendAttributedString:[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:song[@"artist"]]
+                attributes:@{NSFontAttributeName: systemFont(p.song.font.pointSize, NSFontWeightMedium), NSForegroundColorAttributeName: rgb(0xF0A58A, 1)}]];
+        p.song.attributedStringValue = line;
         p.playPause.image = playIcon;
-        p.seek.maxValue = MAX(duration, 1);
-        if (!p.seek.highlighted) p.seek.doubleValue = position;
+        p.equalizer.playing = [song[@"playing"] boolValue];
+        if (!p.seek.dragging) p.seek.fraction = duration ? position / duration : 0;
+        p.seek.needsDisplay = YES;
         p.songTime.stringValue = duration ? [NSString stringWithFormat:@"%@ / %@", clockTime(position), clockTime(duration)] : clockTime(position);
     }
 }
