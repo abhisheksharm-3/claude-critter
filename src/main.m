@@ -93,6 +93,7 @@ static void slideIn(NSView *view, CGFloat dx, CGFloat dy) {
 @property BOOL sweaty, panicked, sleepy, faded, showsRing;
 @property (nonatomic) NSColor *hue;
 @property NSString *prop, *hat;
+@property BOOL grooving;
 @property CGFloat ring;
 @property NSColor *ringColor;
 @property CGFloat scale;
@@ -175,6 +176,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     CGFloat bob = mood == MoodThinking ? fabs(sin(t * pace)) * 1.5
                 : mood == MoodNeedsYou ? fabs(sin(t * 5)) * 3
                 : mood == MoodDone     ? MAX(0, sin(t * 6)) * 3
+                : self.grooving         ? fabs(sin(t * M_PI * 2)) * 1.5
                 : self.sleepy           ? (sin(t * 1.2) + 1) * 0.25
                 : (sin(t * 2.2) + 1) * 0.5;
     CGFloat feetBob = round(bob * 2) / 2;
@@ -193,6 +195,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     _bob = bodyBob;
     [self drawRows:body from:0];
     [self drawFaceAt:t idle:idle];
+    if (self.grooving) [self drawHeadphones];
     if (self.hat) [self drawHat];
     if (idle == IdleWave) [self drawWaveAt:t];
     if (self.sweaty) [self drawSweatAt:t];
@@ -259,6 +262,19 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     [path setLineDash:dash count:2 phase:0];
     [(self.ringColor ?: NSColor.whiteColor) setStroke];
     [path stroke];
+}
+
+/** Headphones while music plays: a dark band over the head and a cup on each side in a lighter shade of the body. */
+- (void)drawHeadphones {
+    [rgb(0x2E2E38, 1) setFill];
+    if (!self.hat) {
+        for (CGFloat x = 4; x <= 11; x++) [self pixelAt:x row:-1];
+        [self pixelAt:3 row:0]; [self pixelAt:12 row:0];
+        [self pixelAt:2 row:1]; [self pixelAt:13 row:1];
+    }
+    [self pixelAt:1 row:2]; [self pixelAt:14 row:2];
+    [rgb(0xFF9EB5, 1) setFill];
+    for (CGFloat row = 3; row <= 5; row++) { [self pixelAt:0 row:row]; [self pixelAt:15 row:row]; }
 }
 
 /** A Santa hat in December, or a striped nightcap in the small hours, perched on the head. */
@@ -334,7 +350,15 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
                 if ([row characterAtIndex:x] == 'X') NSRectFill(NSMakeRect(38 + x * 2, 26 - y * 2 + lift, 2, 2));
         }];
     }
-    if (self.sleepy && self.mood == MoodReady) {
+    if (self.grooving && self.mood == MoodReady && !self.sleepy) {
+        NSArray<NSString *> *note = @[@"..XX", @"..X.", @"..X.", @"XXX.", @"XX.."];
+        for (int i = 0; i < 2; i++) {
+            CGFloat phase = fmod(t / 1.8 + i * 0.5, 1);
+            NSColor *ink = [rgb(i ? 0x9FD8FF : 0xFFD75F, 1) colorWithAlphaComponent:1 - phase];
+            drawSprite(note, @{@"X": ink}, 36 + i * 4 + sin(phase * M_PI * 2) * 1.5, 14 + phase * 14, 1.2);
+        }
+    }
+    if (self.sleepy && self.mood == MoodReady && !self.grooving) {
         for (int i = 0; i < 2; i++) {
             CGFloat phase = fmod(t / 2.4 + i * 0.5, 1);
             [[NSColor colorWithWhite:1 alpha:1 - phase] setFill];
@@ -732,8 +756,51 @@ static NSDictionary *readJSON(NSString *path) {
 
 static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont systemFontOfSize:size weight:weight]; }
 
-/** The Touch Bar's full-width status row, wired to the app's actions; the app owns the state and pushes values in. */
+
+/** A stat tile in the menu bar card: a small caption over a big value on a faint rounded plate, with an optional bar. */
+@interface Tile : NSView
+@property NSTextField *caption, *value;
+@property Bar *bar;
+@end
+
+@implementation Tile
+
+- (instancetype)initWithBar:(BOOL)withBar {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 10;
+    self.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.06].CGColor;
+    self.caption = label(systemFont(9, NSFontWeightSemibold), dimText());
+    self.value = label(numberFont(15, NSFontWeightBold), NSColor.whiteColor);
+    NSMutableArray *views = [NSMutableArray arrayWithObjects:self.caption, self.value, nil];
+    if (withBar) {
+        self.bar = [Bar new];
+        [views addObject:self.bar];
+    }
+    NSStackView *stack = [NSStackView stackViewWithViews:views];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 3;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+        [stack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.widthAnchor constraintEqualToConstant:136], [self.heightAnchor constraintEqualToConstant:withBar ? 62 : 54]]];
+    if (withBar) [self.bar.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    return self;
+}
+
+@end
+
+/**
+ * One rendering of the focused session, wired to the app's actions: the Touch Bar's full-width row, or the hero card
+ * at the top of the menu bar popover. The app owns the state and pushes the same values into both.
+ */
 @interface Panel : NSObject
+@property BOOL card;
+@property Tile *tileModel, *tileContext, *tileCost, *tileLines, *tileCache, *tileLimit;
 @property Critter *critter;
 @property Confetti *confetti;
 @property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
@@ -741,7 +808,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
 @property NSStackView *info, *stats, *askControls;
 @property HoldButton *allow;
 @property NSView *root;
-- (instancetype)initWithTarget:(id)target;
+- (instancetype)initAsCard:(BOOL)card target:(id)target;
 @end
 
 @implementation Panel
@@ -752,14 +819,16 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     [view addGestureRecognizer:tap];
 }
 
-- (instancetype)initWithTarget:(id)target {
+- (instancetype)initAsCard:(BOOL)card target:(id)target {
     if (!(self = [super init])) return nil;
+    self.card = card;
     const CGFloat k = 1;
     self.critter = [Critter new];
+    self.critter.scale = card ? 2.4 : 1;
     self.confetti = [Confetti new];
-    self.thread = label(systemFont(8 * k, NSFontWeightSemibold), rgb(0xF6B094, 0.9));
-    self.title = label(systemFont(14 * k, NSFontWeightBold), NSColor.whiteColor);
-    self.subtitle = label(numberFont(12, NSFontWeightMedium), dimText());
+    self.thread = label(systemFont(card ? 10 : 8, NSFontWeightSemibold), rgb(0xF6B094, 0.9));
+    self.title = label(systemFont(card ? 22 : 14, NSFontWeightBold), NSColor.whiteColor);
+    self.subtitle = label(numberFont(card ? 13 : 12, NSFontWeightMedium), dimText());
     self.subtitle.usesSingleLineMode = NO;
     self.subtitle.lineBreakMode = NSLineBreakByWordWrapping;
     self.subtitle.cell.truncatesLastVisibleLine = YES;
@@ -769,7 +838,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     self.rollCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
     self.rollValue = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
     [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
-    [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
+    [self.thread.widthAnchor constraintLessThanOrEqualToConstant:card ? 280 : 200].active = YES;
     self.bar = [Bar new];
 
     [self onTap:self.thread target:target action:@selector(cycleSession)];
@@ -801,7 +870,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    NSView *content = [self rowLayout];
+    NSView *content = card ? [self cardLayout] : [self rowLayout];
     [self.info addGestureRecognizer:swipe];
     self.root = [NSView new];
     for (NSView *v in @[content, self.confetti]) {
@@ -824,7 +893,42 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     return row;
 }
 
-- (CGFloat)subtitleWidth:(BOOL)expanded { return expanded ? 720 : 250; }
+/** The menu bar hero: a big critter beside the status, permission buttons when waiting, then a grid of stat tiles. */
+- (NSView *)cardLayout {
+    NSStackView *text = [NSStackView stackViewWithViews:@[self.thread, self.title, self.subtitle]];
+    text.orientation = NSUserInterfaceLayoutOrientationVertical;
+    text.alignment = NSLayoutAttributeLeading;
+    text.spacing = 3;
+    [self.subtitle.widthAnchor constraintEqualToConstant:270].active = YES;
+    [self.title.widthAnchor constraintLessThanOrEqualToConstant:270].active = YES;
+    self.info = [NSStackView stackViewWithViews:@[self.critter, text]];
+    self.info.spacing = 16;
+    self.info.alignment = NSLayoutAttributeCenterY;
+    self.tileModel = [[Tile alloc] initWithBar:NO];
+    self.tileContext = [[Tile alloc] initWithBar:YES];
+    self.tileCost = [[Tile alloc] initWithBar:NO];
+    self.tileLines = [[Tile alloc] initWithBar:NO];
+    self.tileCache = [[Tile alloc] initWithBar:NO];
+    self.tileLimit = [[Tile alloc] initWithBar:YES];
+    self.tileContext.caption.stringValue = @"CONTEXT";
+    self.tileCost.caption.stringValue = @"COST";
+    self.tileLines.caption.stringValue = @"LINES";
+    self.tileCache.caption.stringValue = @"CACHE";
+    NSGridView *grid = [NSGridView gridViewWithViews:@[@[self.tileModel, self.tileContext, self.tileCost],
+                                                       @[self.tileLines, self.tileCache, self.tileLimit]]];
+    grid.rowSpacing = 8;
+    grid.columnSpacing = 8;
+    grid.rowAlignment = NSGridRowAlignmentNone;
+    for (NSInteger i = 0; i < 2; i++) [grid rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
+    self.stats = [NSStackView stackViewWithViews:@[grid]];
+    NSStackView *card = [NSStackView stackViewWithViews:@[self.info, self.askControls, self.stats]];
+    card.orientation = NSUserInterfaceLayoutOrientationVertical;
+    card.alignment = NSLayoutAttributeLeading;
+    card.spacing = 14;
+    return card;
+}
+
+- (CGFloat)subtitleWidth:(BOOL)expanded { return self.card ? 270 : expanded ? 720 : 250; }
 
 @end
 
@@ -878,17 +982,147 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     return @{@"mood": @(MoodReady), @"title": @"Ready", @"sub": idleLine};
 }
 
+/** One account usage limit in the popover footer: "5H", a thin bar coloured by how full it is, the percentage, and when it resets. */
+@interface LimitMeter : NSView
+@property NSTextField *caption, *percent, *resets;
+@property Bar *bar;
+@end
+
+@implementation LimitMeter
+
+- (instancetype)initWithCaption:(NSString *)caption {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.caption = label(systemFont(9, NSFontWeightBold), dimText());
+    self.caption.stringValue = caption;
+    self.percent = label(numberFont(12, NSFontWeightBold), NSColor.whiteColor);
+    self.resets = label(numberFont(10, NSFontWeightRegular), [NSColor colorWithWhite:1 alpha:0.45]);
+    self.bar = [Bar new];
+    [self.bar.widthAnchor constraintEqualToConstant:54].active = YES;
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.caption, self.bar, self.percent, self.resets]];
+    row.spacing = 7;
+    [row setCustomSpacing:10 afterView:self.percent];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor], [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+    return self;
+}
+
+/** Shows a limit from the statusline's rate_limits entry; hides itself when the statusline doesn't report it. */
+- (void)showLimit:(NSDictionary *)limit {
+    NSNumber *used = limit[@"used_percentage"];
+    self.hidden = !used;
+    if (!used) return;
+    self.bar.fraction = used.doubleValue / 100;
+    self.bar.color = self.percent.textColor = ramp(used.doubleValue);
+    self.bar.needsDisplay = YES;
+    self.percent.stringValue = [NSString stringWithFormat:@"%@%%", used];
+    double resets = [limit[@"resets_at"] doubleValue], left = resets - NSDate.date.timeIntervalSince1970;
+    self.resets.stringValue = left <= 0 ? @"" : left < 86400 ? [@"resets in " stringByAppendingString:countdown(resets)]
+                                                             : [NSString stringWithFormat:@"resets in %.0fd %.0fh", floor(left / 86400), fmod(floor(left / 3600), 24)];
+}
+
+@end
+
 /**
- * One session in the menu bar list: its critter, its name and what it is doing, its context and cost, and
- * Deny / Hold to allow / Terminal when it is waiting on you. Clicking the row jumps to the session's terminal.
+ * A row of dots, one per session, in each session's colour: pulsing while it works, blinking red when it needs you,
+ * gold when it just finished, hollow when idle. The focused session's dot sits on a small underline.
  */
+@interface SessionDots : NSView
+@property NSArray<NSDictionary *> *dots;
+@property CGFloat size;
+@property NSTimeInterval t;
+@end
+
+@implementation SessionDots
+
+- (NSSize)intrinsicContentSize {
+    CGFloat d = self.size ?: 6;
+    return NSMakeSize(MAX(1, self.dots.count) * d * 1.7 - d * 0.7, d + 5);
+}
+
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)drawRect:(NSRect)dirty {
+    CGFloat d = self.size ?: 6, y = self.bounds.size.height - d - 1;
+    [self.dots enumerateObjectsUsingBlock:^(NSDictionary *dot, NSUInteger i, BOOL *stop) {
+        NSRect box = NSMakeRect(i * d * 1.7, y, d, d);
+        NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(box, 0.6, 0.6)];
+        NSColor *hue = dot[@"hue"];
+        switch ([dot[@"mood"] integerValue]) {
+            case MoodNeedsYou: [rgb(0xFF5F5F, fmod(self.t, 1) < 0.6 ? 1 : 0.35) setFill]; [circle fill]; break;
+            case MoodThinking: [[hue colorWithAlphaComponent:0.55 + 0.45 * sin(self.t * 4 + i)] setFill]; [circle fill]; break;
+            case MoodDone: [rgb(0xFFD75F, 1) setFill]; [circle fill]; break;
+            default:
+                [[hue colorWithAlphaComponent:0.85] setStroke];
+                circle.lineWidth = 1.2;
+                [circle stroke];
+        }
+        if (![dot[@"focused"] boolValue]) return;
+        [[NSColor colorWithWhite:1 alpha:0.7] setFill];
+        NSRectFill(NSMakeRect(NSMinX(box) + d * 0.15, 0, d * 0.7, 1.2));
+    }];
+}
+
+@end
+
+/**
+ * What sits in the menu bar: the critter with its context ring, the state in words with elapsed time ("Noodling… 1:45"),
+ * a pulsing red pill for Needs you or a gold one for Done!, and a dot per open session.
+ */
+@interface MenuBarView : NSView
+@property Critter *critter;
+@property NSTextField *title, *time;
+@property NSStackView *text;
+@property SessionDots *dots;
+@property NSColor *pill;
+@property NSTimeInterval t;
+@end
+
+@implementation MenuBarView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.critter = [Critter new];
+    self.critter.scale = 0.7;
+    self.critter.showsRing = YES;
+    self.critter.clickThrough = YES;
+    self.title = label(systemFont(12, NSFontWeightSemibold), NSColor.labelColor);
+    self.time = label(numberFont(11, NSFontWeightMedium), NSColor.secondaryLabelColor);
+    self.text = [NSStackView stackViewWithViews:@[self.title, self.time]];
+    self.text.spacing = 5;
+    self.text.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
+    self.dots = [SessionDots new];
+    self.dots.size = 6;
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.text, self.dots]];
+    row.spacing = 3;
+    row.edgeInsets = NSEdgeInsetsMake(0, 1, 0, 5);
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor], [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+    return self;
+}
+
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)drawRect:(NSRect)dirty {
+    if (!self.pill || self.text.hidden) return;
+    NSRect r = NSInsetRect([self convertRect:self.text.bounds fromView:self.text], 0, 2.5);
+    [self.pill setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:r.size.height / 2 yRadius:r.size.height / 2] fill];
+}
+
+@end
+
+/** One unfocused session in the menu bar list: its critter, name, what it is doing, context and cost. Click to focus it, ↗ to jump to it. */
 @interface SessionRow : NSView
 @property NSString *sid;
 @property Critter *critter;
 @property NSTextField *name, *doing, *percent, *cost;
 @property Bar *bar;
-@property NSStackView *askControls;
-@property HoldButton *allow;
 @property (copy) void (^onClick)(void);
 - (instancetype)initWithSid:(NSString *)sid target:(id)target;
 - (void)showSession:(NSDictionary *)s stats:(NSDictionary *)j;
@@ -900,56 +1134,43 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     self.sid = sid;
     self.wantsLayer = YES;
-    self.layer.cornerRadius = 8;
+    self.layer.cornerRadius = 9;
     self.critter = [Critter new];
-    self.critter.scale = 0.85;
+    self.critter.scale = 0.75;
     self.critter.clickThrough = YES;
     self.critter.hue = sessionHue(sid);
-    self.name = label(systemFont(13, NSFontWeightSemibold), NSColor.whiteColor);
+    self.name = label(systemFont(12, NSFontWeightSemibold), NSColor.whiteColor);
     self.doing = label(numberFont(11, NSFontWeightRegular), dimText());
     self.percent = label(numberFont(11, NSFontWeightSemibold), NSColor.whiteColor);
     self.cost = label(numberFont(11, NSFontWeightRegular), rgb(0xF6C177, 1));
     self.bar = [Bar new];
-    [self.name setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [self.doing setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-
+    for (NSTextField *f in @[self.name, self.doing])
+        [f setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *text = [NSStackView stackViewWithViews:@[self.name, self.doing]];
     text.orientation = NSUserInterfaceLayoutOrientationVertical;
     text.alignment = NSLayoutAttributeLeading;
-    text.spacing = 1;
+    text.spacing = 0;
     NSStackView *meter = [NSStackView stackViewWithViews:@[self.bar, self.percent]];
     meter.spacing = 5;
     NSStackView *numbers = [NSStackView stackViewWithViews:@[meter, self.cost]];
     numbers.orientation = NSUserInterfaceLayoutOrientationVertical;
     numbers.alignment = NSLayoutAttributeTrailing;
-    numbers.spacing = 2;
+    numbers.spacing = 1;
     [numbers setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *line = [NSStackView stackViewWithViews:@[self.critter, text, [NSView new], numbers]];
-    line.spacing = 10;
-
-    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:target action:@selector(denyFromRow:)];
-    deny.identifier = sid;
-    NSButton *terminal = [NSButton buttonWithTitle:@"Terminal" target:target action:@selector(skipFromRow:)];
-    terminal.identifier = sid;
-    self.allow = [HoldButton new];
-    self.allow.title = @"Hold to allow";
-    __weak id weakTarget = target;
-    self.allow.onHold = ^{ [weakTarget performSelector:@selector(allowFromRow:) withObject:sid]; };
-    self.askControls = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
-    self.askControls.spacing = 8;
-    self.askControls.hidden = YES;
-
-    NSStackView *stack = [NSStackView stackViewWithViews:@[line, self.askControls]];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 8;
-    stack.edgeInsets = NSEdgeInsetsMake(6, 8, 6, 10);
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:stack];
+    NSButton *jump = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.up.forward.square" accessibilityDescription:@"Open terminal"]
+                                        target:target action:@selector(jumpFromRow:)];
+    jump.identifier = sid;
+    jump.bordered = NO;
+    jump.contentTintColor = dimText();
+    jump.toolTip = @"Open this session's terminal";
+    NSStackView *line = [NSStackView stackViewWithViews:@[self.critter, text, [NSView new], numbers, jump]];
+    line.spacing = 9;
+    line.edgeInsets = NSEdgeInsetsMake(4, 6, 4, 8);
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:line];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [stack.topAnchor constraintEqualToAnchor:self.topAnchor], [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-        [line.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-18]]];
+        [line.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [line.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [line.topAnchor constraintEqualToAnchor:self.topAnchor], [line.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
     return self;
 }
 
@@ -971,14 +1192,11 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     self.bar.fraction = context / 100;
     self.bar.color = self.percent.textColor = ramp(context);
     self.bar.needsDisplay = YES;
-    self.percent.stringValue = hasStats ? [NSString stringWithFormat:@"%.0f%%", context] : @"";
     self.bar.hidden = !hasStats;
+    self.percent.stringValue = hasStats ? [NSString stringWithFormat:@"%.0f%%", context] : @"";
     NSNumber *cost = [j valueForKeyPath:@"cost.total_cost_usd"];
     self.cost.stringValue = cost ? [NSString stringWithFormat:@"$%.2f", cost.doubleValue] : @"";
-    NSDictionary *ask = s[@"ask"];
-    self.askControls.hidden = !ask;
-    self.allow.hidden = ![ask[@"allowable"] boolValue];
-    self.layer.backgroundColor = (mood == MoodNeedsYou ? rgb(0xFF5F5F, 0.12) : NSColor.clearColor).CGColor;
+    self.layer.backgroundColor = (mood == MoodNeedsYou ? rgb(0xFF5F5F, 0.12) : [NSColor colorWithWhite:1 alpha:0.035]).CGColor;
 }
 
 - (void)mouseDown:(NSEvent *)event {}
@@ -987,10 +1205,14 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 @end
 
 @interface App : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
-@property Critter *stripCritter, *menuCritter;
-@property Panel *bar;
-@property NSStackView *list, *rowsStack;
-@property NSTextField *summary, *limits, *menuLabel;
+@property Critter *stripCritter;
+@property Panel *bar, *card;
+@property NSStackView *list, *rowsStack, *others;
+@property NSTextField *summary, *footnote;
+@property LimitMeter *fiveHour, *sevenDay;
+@property NSStackView *meters;
+@property MenuBarView *menuView;
+@property SessionDots *pageDots;
 @property NSMutableDictionary<NSString *, SessionRow *> *rows;
 @property NSTouchBar *modal;
 @property NSStatusItem *statusItem;
@@ -1006,22 +1228,25 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 @property NSMutableSet<NSString *> *handledEvents;
 @property Mood mood;
 @property BOOL pinned;
+@property NSDictionary *nowPlaying;
 @end
 
 @implementation App
 
-- (NSArray<Panel *> *)panels { return @[self.bar]; }
+- (NSArray<Panel *> *)panels { return @[self.bar, self.card]; }
 
 - (NSArray<Critter *> *)critters {
-    NSMutableArray *all = [NSMutableArray arrayWithObjects:self.stripCritter, self.bar.critter, nil];
-    if (self.menuCritter) [all addObject:self.menuCritter];
+    NSMutableArray *all = [NSMutableArray arrayWithObjects:self.stripCritter, self.bar.critter, self.card.critter, nil];
+    if (self.menuView) [all addObject:self.menuView.critter];
     return all;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     self.handledEvents = [NSMutableSet new];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"keepAwake": @YES}];
-    self.bar = [[Panel alloc] initWithTarget:self];
+    [self listenForMusic];
+    self.bar = [[Panel alloc] initAsCard:NO target:self];
+    self.card = [[Panel alloc] initAsCard:YES target:self];
     [self setUpTouchBar];
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"hideMenuBar"]) [self setUpMenuBar];
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) { [self frame]; }];
@@ -1070,46 +1295,65 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
         }];
 }
 
-/**
- * The menu bar item: the critter, plus "Needs you" when any session waits on you or the working session's elapsed
- * time. Clicking it lists every open session.
- */
+/** The menu bar item and its popover: the focused session as a hero card, stat tiles, then every other session. */
 - (void)setUpMenuBar {
     self.rows = [NSMutableDictionary new];
-    self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:34];
+    self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     button.target = self;
     button.action = @selector(togglePopover);
-    self.menuCritter = [Critter new];
-    self.menuCritter.scale = 0.7;
-    self.menuCritter.clickThrough = YES;
-    self.menuLabel = label(numberFont(12, NSFontWeightSemibold), NSColor.labelColor);
-    for (NSView *v in @[self.menuCritter, self.menuLabel]) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [button addSubview:v];
-        [v.centerYAnchor constraintEqualToAnchor:button.centerYAnchor].active = YES;
-    }
-    [self.menuCritter.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:1].active = YES;
-    [self.menuLabel.leadingAnchor constraintEqualToAnchor:self.menuCritter.trailingAnchor constant:1].active = YES;
+    self.menuView = [MenuBarView new];
+    self.menuView.translatesAutoresizingMaskIntoConstraints = NO;
+    [button addSubview:self.menuView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.menuView.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
+        [self.menuView.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
+        [self.menuView.heightAnchor constraintEqualToConstant:22]]];
 
-    NSTextField *heading = label(systemFont(13, NSFontWeightBold), NSColor.whiteColor);
-    heading.stringValue = @"Claude sessions";
+    NSButton *(^arrow)(NSString *, SEL) = ^(NSString *symbol, SEL action) {
+        NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] target:self action:action];
+        b.bordered = NO;
+        b.contentTintColor = dimText();
+        return b;
+    };
+    self.pageDots = [SessionDots new];
+    self.pageDots.size = 7;
     self.summary = label(systemFont(11, NSFontWeightMedium), dimText());
-    NSStackView *header = [NSStackView stackViewWithViews:@[heading, [NSView new], self.summary]];
-    self.rowsStack = [NSStackView stackViewWithViews:@[]];
-    self.rowsStack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    self.rowsStack.alignment = NSLayoutAttributeLeading;
-    self.rowsStack.spacing = 2;
+    NSStackView *header = [NSStackView stackViewWithViews:@[arrow(@"chevron.left", @selector(previousSession)), self.pageDots,
+                                                           arrow(@"chevron.right", @selector(cycleSession)), [NSView new], self.summary]];
+    header.spacing = 8;
     NSBox *rule = [NSBox new];
     rule.boxType = NSBoxSeparator;
-    self.limits = label(numberFont(11, NSFontWeightRegular), dimText());
-    self.list = [NSStackView stackViewWithViews:@[header, self.rowsStack, rule, self.limits]];
+    NSTextField *othersCaption = label(systemFont(9, NSFontWeightSemibold), dimText());
+    othersCaption.stringValue = @"OTHER SESSIONS";
+    self.rowsStack = [NSStackView stackViewWithViews:@[]];
+    self.rowsStack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    self.rowsStack.spacing = 4;
+    self.others = [NSStackView stackViewWithViews:@[rule, othersCaption, self.rowsStack]];
+    self.others.orientation = NSUserInterfaceLayoutOrientationVertical;
+    self.others.alignment = NSLayoutAttributeLeading;
+    self.others.spacing = 8;
+    self.fiveHour = [[LimitMeter alloc] initWithCaption:@"5H"];
+    self.sevenDay = [[LimitMeter alloc] initWithCaption:@"7D"];
+    self.meters = [NSStackView stackViewWithViews:@[self.fiveHour, self.sevenDay]];
+    self.meters.distribution = NSStackViewDistributionFillEqually;
+    self.meters.spacing = 16;
+    self.footnote = label(systemFont(11, NSFontWeightRegular), dimText());
+    NSBox *footRule = [NSBox new];
+    footRule.boxType = NSBoxSeparator;
+    NSStackView *footer = [NSStackView stackViewWithViews:@[footRule, self.meters, self.footnote]];
+    footer.orientation = NSUserInterfaceLayoutOrientationVertical;
+    footer.alignment = NSLayoutAttributeLeading;
+    footer.spacing = 10;
+    self.list = [NSStackView stackViewWithViews:@[header, self.card.root, self.others, footer]];
     self.list.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.list.alignment = NSLayoutAttributeLeading;
-    self.list.spacing = 10;
-    self.list.edgeInsets = NSEdgeInsetsMake(14, 12, 14, 12);
-    for (NSView *v in @[header, self.rowsStack, rule]) [v.widthAnchor constraintEqualToAnchor:self.list.widthAnchor constant:-24].active = YES;
-    [self.list.widthAnchor constraintEqualToConstant:440].active = YES;
+    self.list.spacing = 14;
+    self.list.edgeInsets = NSEdgeInsetsMake(14, 16, 14, 16);
+    [self.list.widthAnchor constraintEqualToConstant:456].active = YES;
+    for (NSView *v in @[header, self.others, footer]) [v.widthAnchor constraintEqualToAnchor:self.list.widthAnchor constant:-32].active = YES;
+    for (NSView *v in @[footRule, self.meters]) [v.widthAnchor constraintEqualToAnchor:footer.widthAnchor].active = YES;
+    for (NSView *v in @[rule, self.rowsStack]) [v.widthAnchor constraintEqualToAnchor:self.others.widthAnchor].active = YES;
 
     NSViewController *controller = [NSViewController new];
     controller.view = self.list;
@@ -1121,19 +1365,19 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 
 - (void)togglePopover {
     if (self.popover.shown) { [self.popover performClose:nil]; return; }
-    [self refreshMenu];
     [NSApp activateIgnoringOtherApps:YES];
+    [self refresh];
     [self.popover showRelativeToRect:self.statusItem.button.bounds ofView:self.statusItem.button preferredEdge:NSRectEdgeMinY];
 }
 
-/** Sizes the popover to the list, which grows and shrinks as sessions and permission buttons come and go. */
+/** Sizes the popover to its content, which grows and shrinks as sessions and permission buttons come and go. */
 - (void)fitPopover {
     [self.list layoutSubtreeIfNeeded];
     NSSize size = self.list.fittingSize;
     if (!NSEqualSizes(size, self.popover.contentSize)) self.popover.contentSize = size;
 }
 
-/** Waiting sessions first, then working, just finished, and idle; most recent first within each. */
+/** Waiting sessions first, then working, just finished, and idle. */
 static NSInteger urgency(NSDictionary *s) {
     switch ([describeSession(s, @"")[@"mood"] integerValue]) {
         case MoodNeedsYou: return 0;
@@ -1159,77 +1403,101 @@ static NSInteger urgency(NSDictionary *s) {
     IOPMAssertionDeclareUserActivity(CFSTR("Claude Code is working"), kIOPMUserActiveLocal, &assertion);
 }
 
-/** Updates the menu bar label, and the session list when it is open. */
+/** One dot per session, in a stable order so they don't shuffle as sessions take turns being busy. */
+- (NSArray<NSDictionary *> *)sessionDots {
+    NSArray *bySid = [self.sessions sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"sid"] compare:b[@"sid"]]; }];
+    NSMutableArray *dots = [NSMutableArray new];
+    for (NSDictionary *s in bySid)
+        [dots addObject:@{@"hue": sessionHue(s[@"sid"]), @"mood": describeSession(s, @"")[@"mood"], @"focused": @([s[@"sid"] isEqual:self.chosen[@"sid"]])}];
+    return dots;
+}
+
+/** Updates what the menu bar shows, and the popover when it is open. */
 - (void)refreshMenu {
     if (!self.statusItem) return;
     NSUInteger waiting = 0, working = 0;
-    NSDictionary *busiest = nil;
     for (NSDictionary *s in self.sessions) {
         NSInteger u = urgency(s);
-        if (u == 0) waiting++;
-        if (u == 1) { working++; if (!busiest) busiest = s; }
+        waiting += u == 0;
+        working += u == 1;
     }
-    NSDate *turn = turnStartOf(busiest);
-    NSString *text = waiting ? @"Needs you" : turn ? clockTime(-turn.timeIntervalSinceNow) : @"";
-    self.menuLabel.stringValue = text;
-    self.menuLabel.textColor = waiting ? rgb(0xFF6B6B, 1) : NSColor.labelColor;
-    CGFloat width = text.length ? 36 + [text sizeWithAttributes:@{NSFontAttributeName: self.menuLabel.font}].width : 34;
+    MenuBarView *m = self.menuView;
+    NSDate *turn = self.turnStart;
+    NSString *title = @"", *time = @"";
+    NSColor *pill = nil, *ink = NSColor.labelColor;
+    if (waiting) {
+        title = waiting > 1 ? [NSString stringWithFormat:@"%lu need you", waiting] : @"Needs you";
+        pill = rgb(0xE5484D, 1);
+        ink = NSColor.whiteColor;
+    } else if (self.mood == MoodThinking) {
+        title = self.bar.title.stringValue;
+        if (turn) time = clockTime(-turn.timeIntervalSinceNow);
+    } else if (self.mood == MoodDone) {
+        title = @"Done!";
+        pill = rgb(0xFFD75F, 0.28);
+    } else if (self.nowPlaying) {
+        NSString *song = self.nowPlaying[@"title"];
+        title = [@"♪ " stringByAppendingString:song.length > 24 ? [[song substringToIndex:23] stringByAppendingString:@"…"] : song];
+        ink = NSColor.secondaryLabelColor;
+    }
+    if (![m.title.stringValue isEqualToString:title] && title.length) slideIn(m.text, 0, -6);
+    m.title.stringValue = title;
+    m.title.textColor = ink;
+    m.time.stringValue = time;
+    m.time.textColor = pill && waiting ? [NSColor colorWithWhite:1 alpha:0.8] : NSColor.secondaryLabelColor;
+    m.time.hidden = !time.length;
+    m.text.hidden = !title.length;
+    m.pill = pill;
+    m.dots.dots = self.sessions.count > 1 ? [self sessionDots] : @[];
+    m.dots.hidden = self.sessions.count < 2;
+    [m.dots invalidateIntrinsicContentSize];
+    [m layoutSubtreeIfNeeded];
+    CGFloat width = ceil(m.fittingSize.width);
     if (fabs(self.statusItem.length - width) > 0.5) self.statusItem.length = width;
     if (!self.popover.shown) return;
 
     NSMutableArray<NSString *> *parts = [NSMutableArray new];
     if (waiting) [parts addObject:[NSString stringWithFormat:@"%lu need%@ you", waiting, waiting == 1 ? @"s" : @""]];
     if (working) [parts addObject:[NSString stringWithFormat:@"%lu working", working]];
-    if (!parts.count) [parts addObject:self.sessions.count ? [NSString stringWithFormat:@"%lu idle", self.sessions.count] : @"none open"];
+    [parts addObject:[NSString stringWithFormat:@"%lu open", self.sessions.count]];
     self.summary.stringValue = [parts componentsJoinedByString:@" · "];
+    self.pageDots.dots = [self sessionDots];
+    [self.pageDots invalidateIntrinsicContentSize];
 
     NSArray<NSDictionary *> *ordered = [self.sessions sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         NSInteger ua = urgency(a), ub = urgency(b);
         return ua != ub ? (ua < ub ? NSOrderedAscending : NSOrderedDescending) : [b[@"t"] compare:a[@"t"]];
     }];
     NSMutableArray<NSView *> *views = [NSMutableArray new];
-    NSDictionary *anyStats = nil;
+    NSDictionary *anyStats = self.chosenStats[@"rate_limits"] ? self.chosenStats : nil;
     for (NSDictionary *s in ordered) {
+        if ([s[@"sid"] isEqual:self.chosen[@"sid"]]) continue;
         SessionRow *row = self.rows[s[@"sid"]];
         if (!row) {
             row = [[SessionRow alloc] initWithSid:s[@"sid"] target:self];
             __weak App *weakSelf = self;
             NSString *sid = s[@"sid"];
-            row.onClick = ^{ [weakSelf jumpToSid:sid]; };
+            row.onClick = ^{ [weakSelf focusSid:sid]; };
             self.rows[s[@"sid"]] = row;
         }
         NSDictionary *stats = readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", s[@"sid"]]);
         if (!anyStats && stats[@"rate_limits"]) anyStats = stats;
-        row.critter.t = NSProcessInfo.processInfo.systemUptime;
         [row showSession:s stats:stats];
         [views addObject:row];
     }
     for (NSString *sid in self.rows.allKeys)
         if (![[ordered valueForKey:@"sid"] containsObject:sid]) [self.rows removeObjectForKey:sid];
-    if (!views.count) {
-        NSTextField *empty = label(systemFont(12, NSFontWeightRegular), dimText());
-        empty.stringValue = @"No Claude sessions yet. Start one in a terminal and it appears here.";
-        [views addObject:empty];
-    }
     [self.rowsStack setViews:views inGravity:NSStackViewGravityTop];
     for (NSView *v in views) [v.widthAnchor constraintEqualToAnchor:self.rowsStack.widthAnchor].active = YES;
-    self.limits.stringValue = [self limitsLine:anyStats];
+    self.others.hidden = !views.count;
+    [self.fiveHour showLimit:[anyStats valueForKeyPath:@"rate_limits.five_hour"]];
+    [self.sevenDay showLimit:[anyStats valueForKeyPath:@"rate_limits.seven_day"]];
+    BOOL hasLimits = !self.fiveHour.hidden || !self.sevenDay.hidden;
+    self.meters.hidden = !hasLimits;
+    self.footnote.stringValue = !self.sessions.count ? @"No Claude sessions yet. Start one in a terminal and it appears here."
+                                                     : @"Usage limits appear after the next reply.";
+    self.footnote.hidden = hasLimits && self.sessions.count;
     [self fitPopover];
-}
-
-/** Account-wide usage limits, the same for every session: "5h 38% · resets 1h 29m    7d 3% · resets 5d 4h". */
-- (NSString *)limitsLine:(NSDictionary *)j {
-    NSMutableArray<NSString *> *parts = [NSMutableArray new];
-    for (NSArray<NSString *> *w in @[@[@"five_hour", @"5h"], @[@"seven_day", @"7d"]]) {
-        NSNumber *used = [j valueForKeyPath:[NSString stringWithFormat:@"rate_limits.%@.used_percentage", w[0]]];
-        if (!used) continue;
-        double resets = [[j valueForKeyPath:[NSString stringWithFormat:@"rate_limits.%@.resets_at", w[0]]] doubleValue];
-        double left = resets - NSDate.date.timeIntervalSince1970;
-        NSString *when = left <= 0 ? @"" : left < 86400 ? [@" · resets " stringByAppendingString:countdown(resets)]
-                                                        : [NSString stringWithFormat:@" · resets %.0fd %.0fh", floor(left / 86400), fmod(floor(left / 3600), 24)];
-        [parts addObject:[NSString stringWithFormat:@"%@ %@%%%@", w[1], used, when]];
-    }
-    return parts.count ? [parts componentsJoinedByString:@"     "] : @"Usage limits appear after the next reply.";
 }
 
 - (NSDictionary *)sessionWithSid:(NSString *)sid {
@@ -1237,18 +1505,20 @@ static NSInteger urgency(NSDictionary *s) {
     return nil;
 }
 
-- (void)jumpToSid:(NSString *)sid {
-    NSDictionary *s = [self sessionWithSid:sid];
-    if (!s) return;
-    [self.popover performClose:nil];
-    [self jumpToSession:s stats:readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", sid])];
+/** Brings a session into the hero card, sliding it in from the right. */
+- (void)focusSid:(NSString *)sid {
+    self.manualSid = sid;
+    self.swipeDirection = 1;
+    [self refresh];
 }
 
-- (void)denyFromRow:(NSButton *)sender { [self answer:@"deny" forSession:[self sessionWithSid:sender.identifier]]; }
-- (void)allowFromRow:(NSString *)sid { [self answer:@"allow" forSession:[self sessionWithSid:sid]]; }
-- (void)skipFromRow:(NSButton *)sender {
-    [self answer:@"skip" forSession:[self sessionWithSid:sender.identifier]];
-    [self jumpToSid:sender.identifier];
+- (void)previousSession { [self stepSession:-1]; }
+
+- (void)jumpFromRow:(NSButton *)sender {
+    NSDictionary *s = [self sessionWithSid:sender.identifier];
+    if (!s) return;
+    [self.popover performClose:nil];
+    [self jumpToSession:s stats:readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", sender.identifier])];
 }
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar *)bar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
@@ -1267,12 +1537,19 @@ static NSInteger urgency(NSDictionary *s) {
         [p.confetti stepTo:now];
         [p.allow stepTo:now];
     }
-    if (self.popover.shown)
+    if (self.menuView) {
+        self.menuView.dots.t = now;
+        self.menuView.dots.needsDisplay = YES;
+        if (self.menuView.pill) self.menuView.needsDisplay = YES;
+    }
+    if (self.popover.shown) {
+        self.pageDots.t = now;
+        self.pageDots.needsDisplay = YES;
         for (SessionRow *row in self.rows.allValues) {
             row.critter.t = now;
             row.critter.needsDisplay = YES;
-            [row.allow stepTo:now];
         }
+    }
     [self rollNumbers];
 }
 
@@ -1307,7 +1584,8 @@ static NSInteger urgency(NSDictionary *s) {
     NSUInteger manual = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return [s[@"sid"] isEqual:self.manualSid]; }];
     if (manual == NSNotFound) self.manualSid = nil;
     NSUInteger waiting = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return s[@"ask"] || [s[@"e"] isEqual:@"Notification"]; }];
-    NSUInteger pick = waiting != NSNotFound ? waiting : manual != NSNotFound ? manual : 0;
+    BOOL pickedInPopover = manual != NSNotFound && self.popover.shown;
+    NSUInteger pick = pickedInPopover ? manual : waiting != NSNotFound ? waiting : manual != NSNotFound ? manual : 0;
     NSDictionary *chosen = live.count ? live[pick] : @{};
     NSDictionary *stats = chosen[@"sid"] ? readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", chosen[@"sid"]]) : @{};
     self.chosen = chosen;
@@ -1366,7 +1644,7 @@ static NSInteger urgency(NSDictionary *s) {
         if (subChanged && !sessionChanged) slideIn(p.subtitle, 0, -7);
         p.askControls.hidden = !ask;
         p.allow.hidden = ![ask[@"allowable"] boolValue];
-        p.stats.hidden = (ask || self.expandedLine);
+        p.stats.hidden = !p.card && (ask || self.expandedLine);
     }
     self.activityText = sub;
     self.ask = ask;
@@ -1401,8 +1679,10 @@ static NSInteger urgency(NSDictionary *s) {
         p.bar.color = p.context.textColor = ramp(contextPct);
         p.bar.needsDisplay = YES;
     }
-    self.stripCritter.ring = contextPct / 100;
-    self.stripCritter.ringColor = ramp(contextPct);
+    for (Critter *c in @[self.stripCritter, self.menuView.critter ?: self.stripCritter]) {
+        c.ring = contextPct / 100;
+        c.ringColor = ramp(contextPct);
+    }
     self.targetTokens = [[j valueForKeyPath:@"context_window.total_input_tokens"] doubleValue];
     self.windowTokens = [[j valueForKeyPath:@"context_window.context_window_size"] doubleValue];
     self.targetCost = [[j valueForKeyPath:@"cost.total_cost_usd"] doubleValue];
@@ -1412,32 +1692,50 @@ static NSInteger urgency(NSDictionary *s) {
     }
     [self showContext];
 
-    NSMutableArray<NSArray *> *roll = [NSMutableArray new];
     NSNumber *fiveH = [j valueForKeyPath:@"rate_limits.five_hour.used_percentage"];
-    BOOL limitMatters = fiveH.doubleValue >= 50;
-    if (limitMatters) [roll addObject:@[@"5H LIMIT", tinted([NSString stringWithFormat:@"%@%%", fiveH], ramp(fiveH.doubleValue))]];
+    NSAttributedString *limit = fiveH ? tinted([NSString stringWithFormat:@"%@%%", fiveH], ramp(fiveH.doubleValue)) : nil;
     NSString *reset = countdown([[j valueForKeyPath:@"rate_limits.five_hour.resets_at"] doubleValue]);
-    if (reset && limitMatters) [roll addObject:@[@"5H RESETS IN", tinted(reset, rgb(0xC8C8C8, 1))]];
     double expires = [[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue];
     double left = expires - NSDate.date.timeIntervalSince1970;
-    if (j[@"prompt_cache"] && left < 900) {
-        NSColor *c = left <= 0 ? rgb(0x8A8A8A, 1) : left < 300 ? ramp(95) : ramp(80);
-        [roll addObject:@[@"CACHE", tinted(countdown(expires) ?: @"cold", c)]];
-    }
+    NSColor *cacheColor = left <= 0 ? rgb(0x8A8A8A, 1) : left < 300 ? ramp(95) : left < 900 ? ramp(80) : ramp(0);
+    NSAttributedString *cache = j[@"prompt_cache"] ? tinted(countdown(expires) ?: @"cold", cacheColor) : nil;
     NSNumber *added = [j valueForKeyPath:@"cost.total_lines_added"], *removed = [j valueForKeyPath:@"cost.total_lines_removed"];
+    NSMutableAttributedString *lines = nil;
     if (added.integerValue || removed.integerValue) {
-        NSMutableAttributedString *lines = [tinted([NSString stringWithFormat:@"+%@ ", added], rgb(0x7EE787, 1)) mutableCopy];
+        lines = [tinted([NSString stringWithFormat:@"+%@ ", added], rgb(0x7EE787, 1)) mutableCopy];
         [lines appendAttributedString:tinted([NSString stringWithFormat:@"−%@", removed ?: @0], rgb(0xFF7B72, 1))];
-        [roll addObject:@[@"LINES", lines]];
     }
+
+    NSMutableArray<NSArray *> *roll = [NSMutableArray new];
+    BOOL limitMatters = fiveH.doubleValue >= 50;
+    if (limit && limitMatters) [roll addObject:@[@"5H LIMIT", limit]];
+    if (reset && limitMatters) [roll addObject:@[@"5H RESETS IN", tinted(reset, rgb(0xC8C8C8, 1))]];
+    if (cache && left < 900) [roll addObject:@[@"CACHE", cache]];
+    if (lines) [roll addObject:@[@"LINES", lines]];
     if ([j valueForKeyPath:@"cost.total_cost_usd"]) [roll addObject:@[@"COST", NSNull.null]];
     self.rollItems = roll;
+
+    NSAttributedString *dash = tinted(@"–", dimText());
+    Panel *c = self.card;
+    c.tileModel.caption.stringValue = effort ? [@"MODEL · " stringByAppendingString:effort.uppercaseString] : @"MODEL";
+    c.tileModel.value.attributedStringValue = tinted([j valueForKeyPath:@"model.display_name"] ?: @"–", rgb(0x87BFFF, 1));
+    c.tileContext.bar.fraction = contextPct / 100;
+    c.tileContext.bar.color = ramp(contextPct);
+    c.tileContext.bar.needsDisplay = YES;
+    c.tileLines.value.attributedStringValue = lines ?: dash;
+    c.tileCache.value.attributedStringValue = cache ?: dash;
+    c.tileLimit.caption.stringValue = reset ? [@"5H · RESETS " stringByAppendingString:reset.uppercaseString] : @"5H LIMIT";
+    c.tileLimit.value.attributedStringValue = limit ?: dash;
+    c.tileLimit.bar.fraction = fiveH.doubleValue / 100;
+    c.tileLimit.bar.color = ramp(fiveH.doubleValue);
+    c.tileLimit.bar.needsDisplay = YES;
     [self showRollItem];
 }
 
 - (void)showContext {
     NSString *text = self.windowTokens ? [NSString stringWithFormat:@"%@/%@", tokens(self.shownTokens), tokens(self.windowTokens)] : @"–";
     for (Panel *p in self.panels) p.context.stringValue = text;
+    self.card.tileContext.value.attributedStringValue = tinted(text, self.card.tileContext.bar.color ?: NSColor.whiteColor);
 }
 
 - (void)showRollItem {
@@ -1448,6 +1746,8 @@ static NSInteger urgency(NSDictionary *s) {
         p.rollCaption.stringValue = item[0];
         p.rollValue.attributedStringValue = value;
     }
+    self.card.tileCost.value.attributedStringValue = [self.chosenStats valueForKeyPath:@"cost.total_cost_usd"]
+        ? tinted([NSString stringWithFormat:@"$%.2f", self.shownCost], rgb(0xF6C177, 1)) : tinted(@"–", dimText());
 }
 
 /** Ticks the rotating stat to the next one, rising into place like a ticker. */
@@ -1469,6 +1769,7 @@ static NSInteger urgency(NSDictionary *s) {
     double idle = NSDate.date.timeIntervalSince1970 - [self.chosen[@"t"] doubleValue];
     BOOL cold = j[@"prompt_cache"] && !countdown([[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue]);
     for (Critter *c in self.critters) {
+        c.grooving = self.nowPlaying != nil;
         c.sweaty = context >= 80;
         c.panicked = fiveH >= 90;
         c.sleepy = c.mood == MoodReady && idle > 600;
@@ -1484,6 +1785,7 @@ static NSInteger urgency(NSDictionary *s) {
     NSUInteger slot = (NSUInteger)(NSDate.date.timeIntervalSince1970 / 15);
     NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
     if (hour >= 1 && hour < 5 && slot % 3 == 0) return @"It's late. Wrap up and get some sleep?";
+    if (self.nowPlaying && slot % 3 == 1) return [self songLine];
     if (slot % 2 == 0) return oddFact(slot / 2);
     NSArray<NSString *> *usage = [self usageFacts];
     return usage.count ? usage[(slot / 2) % usage.count] : oddFact(slot / 2 + 7);
@@ -1512,8 +1814,8 @@ static NSInteger urgency(NSDictionary *s) {
 - (void)showSubtitle:(NSString *)text {
     BOOL wraps = text.length > 40;
     for (Panel *p in self.panels) {
-        p.subtitle.font = numberFont(wraps ? 10 : 12, NSFontWeightMedium);
-        p.subtitle.maximumNumberOfLines = wraps ? 2 : 1;
+        p.subtitle.font = numberFont(p.card ? 13 : wraps ? 10 : 12, NSFontWeightMedium);
+        p.subtitle.maximumNumberOfLines = p.card ? 3 : wraps ? 2 : 1;
         p.subtitle.preferredMaxLayoutWidth = [p subtitleWidth:self.expandedLine != nil];
         p.subtitle.stringValue = text;
     }
@@ -1527,6 +1829,28 @@ static NSInteger urgency(NSDictionary *s) {
     self.expandedUntil = [NSDate dateWithTimeIntervalSinceNow:8];
     if (!open) slideIn(self.bar.subtitle, 0, -7);
     [self refresh];
+}
+
+/**
+ * Spotify and Apple Music announce every play, pause and track change system-wide, so the critter can listen without
+ * permissions or polling. It only learns about a song when one of those changes happens.
+ */
+- (void)listenForMusic {
+    for (NSString *name in @[@"com.spotify.client.PlaybackStateChanged", @"com.apple.Music.playerInfo"])
+        [NSDistributedNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            NSDictionary *info = note.userInfo;
+            BOOL playing = [info[@"Player State"] isEqual:@"Playing"];
+            self.nowPlaying = playing && [info[@"Name"] length] ? @{@"title": info[@"Name"], @"artist": info[@"Artist"] ?: @""} : nil;
+            [self refresh];
+        }];
+}
+
+/** "♪ Title · Artist" for whatever is playing, or nil. */
+- (NSString *)songLine {
+    NSDictionary *song = self.nowPlaying;
+    if (!song) return nil;
+    return [song[@"artist"] length] ? [NSString stringWithFormat:@"♪ %@ · %@", song[@"title"], song[@"artist"]]
+                                    : [@"♪ " stringByAppendingString:song[@"title"]];
 }
 
 /** Rare touches by calendar and clock: a Santa hat all December, a nightcap and a gentle nudge between 1 and 5am. */

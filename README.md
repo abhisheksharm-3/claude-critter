@@ -10,19 +10,27 @@ It sits in the Control Strip, so it stays put whether you are in a browser, Figm
 
 ![The critter in the menu bar](docs/menubar.gif)
 
-The menu bar is where you see every session at once. Next to the critter it shows **Needs you** in red when any session is waiting on you, or the working session's elapsed time, and nothing when all is quiet.
+Without opening anything, the menu bar shows:
 
-Click it for the list:
+- **The critter**, with its context ring, the tool in hand, its mood and its hat.
+- **What the focused session is doing:** the working word and elapsed time ("Noodling… 1:45"), a pulsing red **Needs you** pill, or a gold **Done!**. When everything is idle and music is playing, the song title.
+- **A dot per open session**, in each session's colour: pulsing while it works, blinking red when it needs you, gold when it just finished, hollow when idle.
 
-![Every Claude session in one list](docs/menubar-list.png)
+Click it and the focused session opens like a bigger Touch Bar:
 
-- One row per open session, each with its own critter, color and tool in hand, and what it is doing ("Editing files · 1m", "All finished", "Idle 14m").
-- Context used and cost on the right.
-- Sessions waiting on you go to the top with Deny, Hold to allow and Terminal right in the row.
-- Click a row to jump to that session's terminal.
-- Your account-wide 5-hour and 7-day limits, with reset times, along the bottom.
+![The menu bar card](docs/menubar-list.png)
+
+- A big critter, the thread name, the working word and what it is doing, with idle facts you can click to open in full.
+- Deny, Hold to allow and Terminal when it is waiting on you, and confetti after long runs.
+- Tiles for model and effort, context, cost, lines, prompt cache and the 5-hour limit, coloured by how much they matter.
+- Every other session underneath: click one to bring it into focus, or ↗ to jump to its terminal. ‹ › and the dots up top step through them too.
+- Your 5-hour and 7-day limits along the bottom.
 
 To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter`
+
+### Music
+
+When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to. It reads the play, pause and track-change announcements those apps already broadcast, so it needs no permissions; it notices a song from the next play, pause or skip after it starts.
 
 ## In the Control Strip
 
