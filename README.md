@@ -18,7 +18,7 @@ Click it:
 
 - **The stage.** Every open session stands on a little pixel stage, working ones holding their tools, a finished one sparkling, an idle one dozing. The one that needs you steps forward with its question in a speech bubble. Click a critter to open its terminal. By day in light mode, at dusk under the moon in dark mode.
 - **The list.** Sessions sorted by what needs you. A waiting one expands with the exact command and Deny, Hold to allow and Open terminal. The rest are one line each with what they are doing, context and cost. Click a row to open its terminal.
-- **Music.** Pixelated album art, the song, previous / play-pause / next and the pixel seek bar.
+- **Music.** Album art, the song, previous / play-pause / next and the pixel seek bar.
 - **Limits.** Your 5-hour and 7-day usage with reset times.
 
 The menu follows your system's light or dark theme. To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter`
@@ -27,7 +27,7 @@ The menu follows your system's light or dark theme. To hide the menu bar critter
 
 When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to.
 
-The song's album art, pixelated, appears on the Touch Bar whenever there's a track, dimmed while paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu shows the same controls. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music.
+The song's album art appears on the Touch Bar whenever there's a track, dimmed while paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu shows the same controls. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music.
 
 ## In the Control Strip
 

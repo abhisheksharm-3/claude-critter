@@ -894,20 +894,21 @@ static NSColor *popDim(void) { return adaptive(0x2B2622, 0xF4EFE9, 0.58); }
 static NSColor *popPlate(CGFloat alpha) { return adaptive(0x2B2622, 0xFFFFFF, alpha); }
 static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
 
-/** Album art drawn as chunky pixels: the cover shrunk to 16x16, then scaled up without smoothing. */
-@interface PixelArt : NSView
+/** The song's album art with softly rounded corners; a pixel music note stands in until the cover arrives. */
+@interface CoverArt : NSView
 @property NSImage *image;
 @property CGFloat side;
 @end
 
-@implementation PixelArt
+@implementation CoverArt
 - (NSSize)intrinsicContentSize { return NSMakeSize(self.side ?: 32, self.side ?: 32); }
 - (void)drawRect:(NSRect)dirty {
-    NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:3 yRadius:3];
+    CGFloat radius = MAX(3, self.bounds.size.width / 8);
+    NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius];
     [NSGraphicsContext saveGraphicsState];
     [frame addClip];
     if (self.image) {
-        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationNone;
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
         [self.image drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
     } else {
         [coral(0.35) setFill];
@@ -921,9 +922,9 @@ static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
 }
 @end
 
-/** The Touch Bar's now-playing chip: just the pixelated album art, dimmed while paused. Tap to open the controls. */
+/** The Touch Bar's now-playing chip: just the album art, dimmed while paused. Tap to open the controls. */
 @interface MusicChip : NSView
-@property PixelArt *art;
+@property CoverArt *art;
 @property (nonatomic) BOOL playing;
 @end
 
@@ -931,7 +932,7 @@ static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    self.art = [PixelArt new];
+    self.art = [CoverArt new];
     self.art.side = 26;
     self.art.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:self.art];
@@ -1099,7 +1100,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 
 /** The slim music panel in the menu: pixel album art, the song, transport controls and the pixel seek bar. */
 @interface MusicCard : NSView
-@property PixelArt *art;
+@property CoverArt *art;
 @property NSTextField *song, *time;
 @property NSButton *playPause;
 @property PixelSeek *seek;
@@ -1109,7 +1110,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 
 - (instancetype)initWithTarget:(id)target {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    self.art = [PixelArt new];
+    self.art = [CoverArt new];
     self.art.side = 40;
     self.song = label(systemFont(12, NSFontWeightSemibold), popInk());
     [self.song setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -1342,7 +1343,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @interface Panel : NSObject
 @property NSButton *playPause;
 @property MusicChip *musicChip;
-@property PixelArt *art;
+@property CoverArt *art;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
 @property PixelSeek *seek;
@@ -1438,7 +1439,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.musicChip.hidden = YES;
     [self onTap:self.musicChip target:target action:@selector(toggleMedia)];
 
-    self.art = [PixelArt new];
+    self.art = [CoverArt new];
     self.art.side = 20;
     self.song = label(systemFont(11, NSFontWeightSemibold), NSColor.whiteColor);
     [self.song.widthAnchor constraintLessThanOrEqualToConstant:190].active = YES;
@@ -2280,16 +2281,16 @@ static NSAttributedString *songTitle(NSDictionary *song, NSFont *font, NSColor *
     return line;
 }
 
-/** Shrinks a cover to 16x16 so it can be drawn as chunky pixel art. */
-static NSImage *pixelate(NSImage *cover) {
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:16 pixelsHigh:16 bitsPerSample:8
+/** Shrinks a cover to 160x160, enough for a crisp 40-point thumbnail on Retina without holding the full image. */
+static NSImage *thumbnail(NSImage *cover) {
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:160 pixelsHigh:160 bitsPerSample:8
         samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
     NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
-    [cover drawInRect:NSMakeRect(0, 0, 16, 16) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
+    [cover drawInRect:NSMakeRect(0, 0, 160, 160) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
     [NSGraphicsContext restoreGraphicsState];
-    NSImage *small = [[NSImage alloc] initWithSize:NSMakeSize(16, 16)];
+    NSImage *small = [[NSImage alloc] initWithSize:NSMakeSize(160, 160)];
     [small addRepresentation:rep];
     return small;
 }
@@ -2308,7 +2309,7 @@ static NSImage *pixelate(NSImage *cover) {
             NSImage *cover = data ? [[NSImage alloc] initWithData:data] : nil;
             if (!cover) return;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if ([key isEqual:self.artworkFor]) self.artwork = pixelate(cover);
+                if ([key isEqual:self.artworkFor]) self.artwork = thumbnail(cover);
             });
         }] resume];
     } else if (playerRunning(@"Music")) {
@@ -2316,7 +2317,7 @@ static NSImage *pixelate(NSImage *cover) {
         NSAppleEventDescriptor *result = [[[NSAppleScript alloc] initWithSource:@"tell application \"Music\" to get data of artwork 1 of current track"]
                                           executeAndReturnError:&err];
         NSImage *cover = result.data.length ? [[NSImage alloc] initWithData:result.data] : nil;
-        if (cover) self.artwork = pixelate(cover);
+        if (cover) self.artwork = thumbnail(cover);
     }
 }
 
