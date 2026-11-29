@@ -938,7 +938,7 @@ static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
     [self addSubview:self.art];
     [NSLayoutConstraint activateConstraints:@[
         [self.art.centerXAnchor constraintEqualToAnchor:self.centerXAnchor], [self.art.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [self.widthAnchor constraintEqualToConstant:40], [self.heightAnchor constraintEqualToConstant:30]]];
+        [self.widthAnchor constraintEqualToConstant:30], [self.heightAnchor constraintEqualToConstant:30]]];
     return self;
 }
 
@@ -1381,8 +1381,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.context = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
     self.rollCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
     self.rollValue = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
-    [self.rollCaption.widthAnchor constraintEqualToConstant:76].active = YES;
-    [self.rollValue.widthAnchor constraintEqualToConstant:76].active = YES;
+    [self.rollCaption.widthAnchor constraintEqualToConstant:68].active = YES;
+    [self.rollValue.widthAnchor constraintEqualToConstant:68].active = YES;
     [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
     self.bar = [Bar new];
 
@@ -1477,6 +1477,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
+    [row setCustomSpacing:4 afterView:self.stats];
     return row;
 }
 
