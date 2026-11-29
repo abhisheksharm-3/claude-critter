@@ -963,7 +963,7 @@ static NSArray<NSColor *> *coverPalette(NSImage *cover) {
 /** Slow drifting clouds of colour taken from the album cover, painted behind the whole Touch Bar and the menu music card. */
 @interface Glow : NSView
 @property NSArray<NSColor *> *colors;
-@property BOOL fading;
+@property BOOL fading, fadesToBlack;
 @property NSTimeInterval t;
 @property CGFloat radius, strength;
 @end
@@ -990,10 +990,21 @@ static NSArray<NSColor *> *coverPalette(NSImage *cover) {
         NSGradient *cloud = [[NSGradient alloc] initWithColors:@[[c colorWithAlphaComponent:strength], [c colorWithAlphaComponent:0]]];
         [cloud drawFromCenter:NSMakePoint(x, y) radius:0 toCenter:NSMakePoint(x, y) radius:r options:0];
     }];
+    if (self.fadesToBlack) [self fadeEdgesInto:b];
     [NSGraphicsContext restoreGraphicsState];
 }
 
 - (void)viewDidChangeEffectiveAppearance { self.needsDisplay = YES; }
+
+/** Dissolves the glow into the Touch Bar's black at every edge, so the colour never ends in a visible line. */
+- (void)fadeEdgesInto:(NSRect)b {
+    NSGradient *fade = [[NSGradient alloc] initWithColors:@[NSColor.blackColor, [NSColor colorWithWhite:0 alpha:0]]];
+    CGFloat side = MIN(90, b.size.width / 5), cap = b.size.height * 0.3;
+    [fade drawInRect:NSMakeRect(0, 0, side, b.size.height) angle:0];
+    [fade drawInRect:NSMakeRect(NSMaxX(b) - side, 0, side, b.size.height) angle:180];
+    [fade drawInRect:NSMakeRect(0, 0, b.size.width, cap) angle:90];
+    [fade drawInRect:NSMakeRect(0, NSMaxY(b) - cap, b.size.width, cap) angle:270];
+}
 
 @end
 
@@ -1431,7 +1442,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property Glow *glow;
 @property NSStackView *volumeBox;
 @property NSButton *mute;
-@property PixelSeek *volume;
+@property PixelSeek *volume, *brightness;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
 @property PixelSeek *seek;
@@ -1510,7 +1521,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     [self.info addGestureRecognizer:swipe];
     self.root = [NSView new];
     self.glow = [Glow new];
-    self.glow.strength = 0.75;
+    self.glow.strength = 0.85;
+    self.glow.fadesToBlack = YES;
     self.glow.alphaValue = 0;
     for (NSView *v in @[self.glow, content, self.confetti]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1560,7 +1572,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 }
 
 /**
- * Full-width mode's stand-in for the Control Strip it hides: mute, a pixel volume slider, and ⌄ to tuck the bar away
+ * Full-width mode's stand-in for the Control Strip it hides: brightness and volume sliders, mute, and ⌄ to tuck the bar away
  * so the current app's own Touch Bar comes back.
  */
 - (void)buildVolumeWithTarget:(id)target {
@@ -1569,15 +1581,21 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.mute.contentTintColor = cream(0.9);
     [self.mute.widthAnchor constraintEqualToConstant:34].active = YES;
     self.volume = [PixelSeek new];
-    [self.volume.widthAnchor constraintEqualToConstant:96].active = YES;
+    [self.volume.widthAnchor constraintEqualToConstant:80].active = YES;
     __weak id weakTarget = target;
     self.volume.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setVolumeFraction:) withObject:@(fraction)]; };
+    NSImageView *sun = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"sun.max.fill" accessibilityDescription:@"Brightness"]];
+    sun.contentTintColor = cream(0.9);
+    self.brightness = [PixelSeek new];
+    [self.brightness.widthAnchor constraintEqualToConstant:80].active = YES;
+    self.brightness.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(setBrightnessFraction:) withObject:@(fraction)]; };
     NSButton *tuck = symbolButton(@"chevron.down", @"Show the app's Touch Bar", target, @selector(toggleBar));
     tuck.bordered = NO;
     tuck.contentTintColor = cream(0.5);
     [tuck.widthAnchor constraintEqualToConstant:30].active = YES;
-    self.volumeBox = [NSStackView stackViewWithViews:@[self.mute, self.volume, tuck]];
+    self.volumeBox = [NSStackView stackViewWithViews:@[sun, self.brightness, self.mute, self.volume, tuck]];
     self.volumeBox.spacing = 4;
+    [self.volumeBox setCustomSpacing:14 afterView:self.brightness];
     self.volumeBox.hidden = YES;
 }
 
@@ -2626,7 +2644,9 @@ static NSString *volumeScript(NSString *command) {
 - (void)showVolume {
     BOOL full = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"];
     self.bar.volumeBox.hidden = !full;
-    if (!full || self.bar.volume.dragging) return;
+    if (!full) return;
+    [self showBrightness];
+    if (self.bar.volume.dragging) return;
     NSArray<NSString *> *state = [volumeScript(@"set s to get volume settings\nreturn ((output volume of s) as string) & \",\" & ((output muted of s) as string)")
                                   componentsSeparatedByString:@","];
     if (state.count < 2) return;
@@ -2635,6 +2655,49 @@ static NSString *volumeScript(NSString *command) {
     self.bar.volume.needsDisplay = YES;
     NSString *icon = muted ? @"speaker.slash.fill" : state[0].doubleValue < 34 ? @"speaker.wave.1.fill" : @"speaker.wave.2.fill";
     self.bar.mute.image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:@"Mute"];
+}
+
+/** DFRFoundation's Control Strip presence call, looked up once. */
+static void (*controlStripPresence(void))(NSString *, BOOL) {
+    static void (*setPresence)(NSString *, BOOL);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *dfr = dlopen("/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_LAZY);
+        setPresence = dfr ? dlsym(dfr, "DFRElementSetControlStripPresenceForIdentifier") : NULL;
+    });
+    return setPresence;
+}
+
+/** The built-in display, whose brightness the slider controls. */
+static CGDirectDisplayID builtInDisplay(void) {
+    CGDirectDisplayID ids[8];
+    uint32_t count = 0;
+    CGGetActiveDisplayList(8, ids, &count);
+    for (uint32_t i = 0; i < count; i++) if (CGDisplayIsBuiltin(ids[i])) return ids[i];
+    return CGMainDisplayID();
+}
+
+/** A private DisplayServices brightness call, which needs no permission; NULL where the framework lacks it. */
+static void *displayServices(const char *symbol) {
+    static void *framework;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ framework = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY); });
+    return framework ? dlsym(framework, symbol) : NULL;
+}
+
+- (void)showBrightness {
+    int (*get)(CGDirectDisplayID, float *) = displayServices("DisplayServicesGetBrightness");
+    float level = 0;
+    self.bar.brightness.hidden = !get || get(builtInDisplay(), &level) != 0;
+    if (self.bar.brightness.hidden || self.bar.brightness.dragging) return;
+    self.bar.brightness.fraction = level;
+    self.bar.brightness.needsDisplay = YES;
+}
+
+- (void)setBrightnessFraction:(NSNumber *)fraction {
+    int (*set)(CGDirectDisplayID, float) = displayServices("DisplayServicesSetBrightness");
+    if (set) set(builtInDisplay(), MAX(0.02, fraction.floatValue));
+    [self showBrightness];
 }
 
 - (void)setVolumeFraction:(NSNumber *)fraction {
@@ -2659,6 +2722,16 @@ static NSString *volumeScript(NSString *command) {
     if (!self.pinned) { [self pin]; return; }
     [NSTouchBar minimizeSystemModalTouchBar:self.modal];
     self.pinned = NO;
+    [self showInControlStrip];
+}
+
+/**
+ * Puts the critter back in the Control Strip. Tucking a full-width bar away can leave its slot empty, which would leave
+ * no way to bring the bar back, so this runs after every tuck.
+ */
+- (void)showInControlStrip {
+    void (*setPresence)(NSString *, BOOL) = controlStripPresence();
+    if (setPresence) setPresence(kItemID, YES);
 }
 
 @end

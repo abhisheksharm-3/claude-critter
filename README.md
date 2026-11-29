@@ -132,7 +132,7 @@ Re-running it is safe. To update, run `brew upgrade claude-critter`, or `git pul
 
 ### Full-width mode
 
-Tick **Full-width Touch Bar** at the bottom of the menu (or `defaults write claude-critter fullWidth -bool YES`) and the critter bar takes the entire Touch Bar: no ✕, no Control Strip, and the music glow runs edge to edge. In their place, the right end gets a mute button, a pixel volume slider, and ⌄ to tuck the bar away when you need the current app's own Touch Bar buttons; tap the critter in the Control Strip to bring full width back.
+Tick **Full-width Touch Bar** at the bottom of the menu (or `defaults write claude-critter fullWidth -bool YES`) and the critter bar takes the entire Touch Bar: no ✕, no Control Strip, and the music glow runs edge to edge, fading into the black at both ends. In their place, the right end gets pixel sliders for display brightness and volume, a mute button, and ⌄ to tuck the bar away when you need the current app's own Touch Bar buttons; tap the critter in the Control Strip to bring full width back.
 
 ### Give it more room
 
