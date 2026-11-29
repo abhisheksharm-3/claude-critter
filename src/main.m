@@ -801,6 +801,10 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
 @interface Panel : NSObject
 @property BOOL card;
 @property Tile *tileModel, *tileContext, *tileCost, *tileLines, *tileCache, *tileLimit;
+@property NSButton *musicButton, *playPause;
+@property NSStackView *mediaStrip;
+@property NSTextField *song, *songTime;
+@property NSSlider *seek;
 @property Critter *critter;
 @property Confetti *confetti;
 @property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
@@ -865,6 +869,8 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     self.askControls.spacing = 8;
     self.askControls.hidden = YES;
 
+    [self buildMediaWithTarget:target];
+
     NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(swiped:)];
     swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
     [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -883,11 +889,61 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     return self;
 }
 
+static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL action) {
+    NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label] target:target action:action];
+    b.toolTip = label;
+    return b;
+}
+
+/**
+ * Music controls: a ♪ button that opens a strip with the song, previous / play-pause / next, and a seek slider with
+ * elapsed and total time. On the Touch Bar the strip replaces the stats while open; in the card it is always shown.
+ */
+- (void)buildMediaWithTarget:(id)target {
+    self.musicButton = symbolButton(@"music.note", @"Music controls", target, @selector(toggleMedia));
+    self.musicButton.hidden = YES;
+    self.musicButton.contentTintColor = rgb(0xFF9EB5, 1);
+    [self.musicButton.widthAnchor constraintEqualToConstant:44].active = YES;
+    self.song = label(systemFont(self.card ? 12 : 11, NSFontWeightSemibold), NSColor.whiteColor);
+    [self.song.widthAnchor constraintLessThanOrEqualToConstant:self.card ? 300 : 190].active = YES;
+    if (!self.card) [self.song.widthAnchor constraintGreaterThanOrEqualToConstant:110].active = YES;
+    self.playPause = symbolButton(@"play.fill", @"Play or pause", target, @selector(mediaPlayPause));
+    self.seek = [NSSlider sliderWithValue:0 minValue:0 maxValue:1 target:target action:@selector(mediaSeek:)];
+    self.seek.continuous = NO;
+    [self.seek.widthAnchor constraintEqualToConstant:150].active = YES;
+    self.songTime = label(numberFont(10, NSFontWeightMedium), dimText());
+    [self.songTime setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSMutableArray *views = [NSMutableArray arrayWithObjects:self.song,
+        symbolButton(@"backward.fill", @"Previous track", target, @selector(mediaPrevious)), self.playPause,
+        symbolButton(@"forward.fill", @"Next track", target, @selector(mediaNext)), self.seek, self.songTime, nil];
+    if (self.card) {
+        NSStackView *controls = [NSStackView stackViewWithViews:[views subarrayWithRange:NSMakeRange(1, 5)]];
+        controls.spacing = 6;
+        for (NSButton *b in controls.arrangedSubviews) if ([b isKindOfClass:NSButton.class]) b.bordered = NO;
+        self.mediaStrip = [NSStackView stackViewWithViews:@[self.song, controls]];
+        self.mediaStrip.orientation = NSUserInterfaceLayoutOrientationVertical;
+        self.mediaStrip.alignment = NSLayoutAttributeLeading;
+        self.mediaStrip.spacing = 4;
+        self.mediaStrip.wantsLayer = YES;
+        self.mediaStrip.layer.cornerRadius = 10;
+        self.mediaStrip.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.06].CGColor;
+        self.mediaStrip.edgeInsets = NSEdgeInsetsMake(8, 10, 8, 10);
+    } else {
+        [views addObject:symbolButton(@"xmark", @"Close music controls", target, @selector(toggleMedia))];
+        for (NSView *v in views)
+            if ([v isKindOfClass:NSButton.class]) [v.widthAnchor constraintEqualToConstant:46].active = YES;
+        self.mediaStrip = [NSStackView stackViewWithViews:views];
+        self.mediaStrip.spacing = 6;
+        [self.mediaStrip setCustomSpacing:10 afterView:self.song];
+    }
+    self.mediaStrip.hidden = YES;
+}
+
 /** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
 - (NSView *)rowLayout {
     self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
     self.info.spacing = 12;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.askControls]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicButton, self.mediaStrip, self.askControls]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
     return row;
@@ -921,7 +977,7 @@ static NSFont *systemFont(CGFloat size, NSFontWeight weight) { return [NSFont sy
     grid.rowAlignment = NSGridRowAlignmentNone;
     for (NSInteger i = 0; i < 2; i++) [grid rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
     self.stats = [NSStackView stackViewWithViews:@[grid]];
-    NSStackView *card = [NSStackView stackViewWithViews:@[self.info, self.askControls, self.stats]];
+    NSStackView *card = [NSStackView stackViewWithViews:@[self.info, self.askControls, self.mediaStrip, self.stats]];
     card.orientation = NSUserInterfaceLayoutOrientationVertical;
     card.alignment = NSLayoutAttributeLeading;
     card.spacing = 14;
@@ -1228,7 +1284,9 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 @property NSMutableSet<NSString *> *handledEvents;
 @property Mood mood;
 @property BOOL pinned;
-@property NSDictionary *nowPlaying;
+@property NSDictionary *nowPlaying, *player;
+@property BOOL mediaOpen;
+@property NSTimeInterval mediaTouchedAt, playerPolledAt;
 @end
 
 @implementation App
@@ -1614,6 +1672,7 @@ static NSInteger urgency(NSDictionary *s) {
     [self showStats:stats snap:sessionChanged];
     [self applyMoodOverlays];
     [self applySeason];
+    [self showMedia];
     BOOL timed = self.mood == MoodThinking && self.turnStart;
     [self showSubtitle:timed ? [self.activityText stringByAppendingFormat:@" · %.0fs", -self.turnStart.timeIntervalSinceNow]
                             : self.activityText];
@@ -1836,13 +1895,120 @@ static NSInteger urgency(NSDictionary *s) {
  * permissions or polling. It only learns about a song when one of those changes happens.
  */
 - (void)listenForMusic {
-    for (NSString *name in @[@"com.spotify.client.PlaybackStateChanged", @"com.apple.Music.playerInfo"])
+    NSDictionary *apps = @{@"com.spotify.client.PlaybackStateChanged": @"Spotify", @"com.apple.Music.playerInfo": @"Music"};
+    for (NSString *name in apps)
         [NSDistributedNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             NSDictionary *info = note.userInfo;
-            BOOL playing = [info[@"Player State"] isEqual:@"Playing"];
-            self.nowPlaying = playing && [info[@"Name"] length] ? @{@"title": info[@"Name"], @"artist": info[@"Artist"] ?: @""} : nil;
+            NSString *state = info[@"Player State"];
+            double duration = [(info[@"Duration"] ?: info[@"Total Time"]) doubleValue] / 1000;
+            [self setPlayerApp:apps[name] title:info[@"Name"] artist:info[@"Artist"] state:state
+                      position:[info[@"Playback Position"] doubleValue] duration:duration];
             [self refresh];
         }];
+    for (NSString *app in @[@"Spotify", @"Music"]) if ([self askPlayer:app]) break;
+}
+
+/** Records the player's state; a stopped or empty player clears it, a paused one stays so it can be resumed. */
+- (void)setPlayerApp:(NSString *)app title:(NSString *)title artist:(NSString *)artist state:(NSString *)state
+            position:(double)position duration:(double)duration {
+    if ([state isEqual:@"Stopped"] || !title.length) {
+        self.player = self.nowPlaying = nil;
+        self.mediaOpen = NO;
+    } else {
+        BOOL playing = [state.lowercaseString isEqual:@"playing"];
+        self.player = @{@"app": app, @"title": title, @"artist": artist ?: @"", @"playing": @(playing),
+                        @"position": @(position), @"positionAt": @(NSDate.date.timeIntervalSince1970),
+                        @"duration": @(duration ?: [self.player[@"duration"] doubleValue])};
+        self.nowPlaying = playing ? self.player : nil;
+    }
+}
+
+static NSString *const kBundleIds[] = {@"com.spotify.client", @"com.apple.Music"};
+
+/** True when the player app is running; the critter never launches a music app by asking about it. */
+static BOOL playerRunning(NSString *app) {
+    NSString *bundle = [app isEqual:@"Spotify"] ? kBundleIds[0] : kBundleIds[1];
+    return [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count > 0;
+}
+
+/** Runs one AppleScript command against a running player and returns its result, or nil. */
+- (NSString *)tellPlayer:(NSString *)app command:(NSString *)command {
+    if (!playerRunning(app)) return nil;
+    NSDictionary *err = nil;
+    NSString *src = [NSString stringWithFormat:@"tell application \"%@\" to %@", app, command];
+    NSAppleEventDescriptor *result = [[[NSAppleScript alloc] initWithSource:src] executeAndReturnError:&err];
+    if (err) NSLog(@"%@ didn't answer: %@", app, err[NSAppleScriptErrorMessage]);
+    return err ? nil : result.stringValue ?: @"";
+}
+
+/** Asks a running player what it is playing, so the critter knows the song without waiting for the next change. */
+- (BOOL)askPlayer:(NSString *)app {
+    NSString *duration = [app isEqual:@"Spotify"] ? @"(duration of current track) / 1000" : @"duration of current track";
+    NSString *answer = [self tellPlayer:app command:[NSString stringWithFormat:
+        @"return (name of current track) & tab & (artist of current track) & tab & (player state as string) & tab & (player position as string) & tab & (%@ as string)", duration]];
+    NSArray<NSString *> *f = [[answer stringByReplacingOccurrencesOfString:@"," withString:@"."] componentsSeparatedByString:@"\t"];
+    if (f.count < 5) return NO;
+    [self setPlayerApp:app title:f[0] artist:f[1] state:f[2] position:f[3].doubleValue duration:f[4].doubleValue];
+    return YES;
+}
+
+/** Where the song is now: the last known position plus time played since. */
+- (double)songPosition {
+    double position = [self.player[@"position"] doubleValue];
+    if ([self.player[@"playing"] boolValue]) position += NSDate.date.timeIntervalSince1970 - [self.player[@"positionAt"] doubleValue];
+    return MIN(position, [self.player[@"duration"] doubleValue] ?: position);
+}
+
+- (void)toggleMedia {
+    self.mediaOpen = !self.mediaOpen;
+    self.mediaTouchedAt = NSProcessInfo.processInfo.systemUptime;
+    if (self.mediaOpen && self.player) [self askPlayer:self.player[@"app"]];
+    if (self.mediaOpen) slideIn(self.bar.mediaStrip, 24, 0);
+    [self refresh];
+}
+
+/** Sends a control to the player, then reads its state back so the strip shows the result straight away. */
+- (void)controlPlayer:(NSString *)command {
+    NSString *app = self.player[@"app"];
+    if (!app) return;
+    self.mediaTouchedAt = NSProcessInfo.processInfo.systemUptime;
+    [self tellPlayer:app command:command];
+    [self askPlayer:app];
+    [self refresh];
+}
+
+- (void)mediaPlayPause { [self controlPlayer:@"playpause"]; }
+- (void)mediaNext { [self controlPlayer:@"next track"]; }
+- (void)mediaPrevious { [self controlPlayer:@"previous track"]; }
+- (void)mediaSeek:(NSSlider *)slider { [self controlPlayer:[NSString stringWithFormat:@"set player position to %.1f", slider.doubleValue]]; }
+
+/** Shows the ♪ button and media strip on each panel, re-reading the player every few seconds while controls are visible. */
+- (void)showMedia {
+    NSDictionary *song = self.player;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.mediaOpen && now - self.mediaTouchedAt > 20) self.mediaOpen = NO;
+    BOOL visible = song && (self.mediaOpen || self.popover.shown);
+    if (visible && now - self.playerPolledAt > 3) {
+        self.playerPolledAt = now;
+        [self askPlayer:song[@"app"]];
+        song = self.player;
+    }
+    double duration = [song[@"duration"] doubleValue], position = [self songPosition];
+    NSString *title = [song[@"artist"] length] ? [NSString stringWithFormat:@"%@ · %@", song[@"title"], song[@"artist"]] : song[@"title"];
+    NSImage *playIcon = [NSImage imageWithSystemSymbolName:[song[@"playing"] boolValue] ? @"pause.fill" : @"play.fill" accessibilityDescription:@"Play or pause"];
+    for (Panel *p in self.panels) {
+        BOOL open = p.card ? song != nil : (self.mediaOpen && song && !self.ask);
+        p.mediaStrip.hidden = !open;
+        p.musicButton.hidden = p.card || !song || open || self.ask;
+        if (!p.card && open) p.stats.hidden = YES;
+        if (!p.card) p.info.hidden = open;
+        if (!open) continue;
+        p.song.stringValue = title ?: @"";
+        p.playPause.image = playIcon;
+        p.seek.maxValue = MAX(duration, 1);
+        if (!p.seek.highlighted) p.seek.doubleValue = position;
+        p.songTime.stringValue = duration ? [NSString stringWithFormat:@"%@ / %@", clockTime(position), clockTime(duration)] : clockTime(position);
+    }
 }
 
 /** "♪ Title · Artist" for whatever is playing, or nil. */

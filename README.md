@@ -30,7 +30,9 @@ To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool Y
 
 ### Music
 
-When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to. It reads the play, pause and track-change announcements those apps already broadcast, so it needs no permissions; it notices a song from the next play, pause or skip after it starts.
+When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to.
+
+A ♪ button appears on the Touch Bar whenever there's a track, playing or paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu bar card shows the same controls under the critter. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music.
 
 ## In the Control Strip
 
