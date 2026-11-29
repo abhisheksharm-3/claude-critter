@@ -10,29 +10,24 @@ It sits in the Control Strip, so it stays put whether you are in a browser, Figm
 
 ![The critter in the menu bar](docs/menubar.gif)
 
-Without opening anything, the menu bar shows:
+With one session, the menu bar shows its critter, with the context ring and the tool in hand, and what it is doing ("Noodling… 1:45"). With several, it shows the whole team as tiny critters, one per session, each in its own colour and mood. A red **Needs you** pill appears whenever a session is waiting on you, and a gold **Done!** when one finishes.
 
-- **The critter**, with its context ring, the tool in hand, its mood and its hat.
-- **What the focused session is doing:** the working word and elapsed time ("Noodling… 1:45"), a pulsing red **Needs you** pill, or a gold **Done!**. When everything is idle and music is playing, the song title.
-- **A dot per open session**, in each session's colour: pulsing while it works, blinking red when it needs you, gold when it just finished, hollow when idle.
+Click it:
 
-Click it and the focused session opens like a bigger Touch Bar:
+![The menu: a pixel stage of every session, then the session list](docs/menubar-list.png)
 
-![The menu bar card](docs/menubar-list.png)
+- **The stage.** Every open session stands on a little pixel stage, working ones holding their tools, a finished one sparkling, an idle one dozing. The one that needs you steps forward with its question in a speech bubble. Click a critter to open its terminal. By day in light mode, at dusk under the moon in dark mode.
+- **The list.** Sessions sorted by what needs you. A waiting one expands with the exact command and Deny, Hold to allow and Open terminal. The rest are one line each with what they are doing, context and cost. Click a row to open its terminal.
+- **Music.** Pixelated album art, the song, previous / play-pause / next and the pixel seek bar.
+- **Limits.** Your 5-hour and 7-day usage with reset times.
 
-- A big critter, the thread name, the working word and what it is doing, with idle facts you can click to open in full.
-- Deny, Hold to allow and Terminal when it is waiting on you, and confetti after long runs.
-- Tiles for model and effort, context, cost, lines, prompt cache and the 5-hour limit, coloured by how much they matter.
-- Every other session underneath: click one to bring it into focus, or ↗ to jump to its terminal. ‹ › and the dots up top step through them too.
-- Your 5-hour and 7-day limits along the bottom.
-
-To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter`
+The menu follows your system's light or dark theme. To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter`
 
 ### Music
 
 When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to.
 
-A ♪ button appears on the Touch Bar whenever there's a track, playing or paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu bar card shows the same controls under the critter. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music.
+The song's album art, pixelated, appears on the Touch Bar whenever there's a track, dimmed while paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu shows the same controls. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music.
 
 ## In the Control Strip
 
@@ -75,7 +70,7 @@ It sweats when context passes 80%, panics near the 5-hour limit, dozes off with 
 
 ![The rotating stats slot](docs/rolling.gif)
 
-Model and context are always there. One more slot ticks through what is worth knowing right now: the 5-hour limit and its reset once you pass 50%, the prompt cache once it has under 15 minutes left, lines changed once there are any, and cost. Numbers count up to new values, use fixed-width digits so nothing jitters, and are colored by how much they matter.
+Model and context are always there. One more slot ticks through your 5-hour and 7-day limits with their reset times, the prompt cache once it has under 15 minutes left, lines changed once there are any, and cost. Numbers count up to new values, use fixed-width digits so nothing jitters, and are colored by how much they matter.
 
 ### A party for long runs
 

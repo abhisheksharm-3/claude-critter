@@ -599,56 +599,6 @@ static const NSTimeInterval kHoldToAllow = 0.7;
 static NSColor *coral(CGFloat alpha) { return rgb(0xD97757, alpha); }
 static NSColor *cream(CGFloat alpha) { return rgb(0xF5E6D3, alpha); }
 
-/** Five pixel bars beside the song that bounce while it plays and rest low when paused. */
-@interface Equalizer : NSView
-@property BOOL playing;
-@property NSTimeInterval t;
-@end
-
-@implementation Equalizer
-- (NSSize)intrinsicContentSize { return NSMakeSize(17, 14); }
-- (void)drawRect:(NSRect)dirty {
-    for (int i = 0; i < 5; i++) {
-        CGFloat level = self.playing ? 0.35 + 0.65 * fabs(sin(self.t * (3.1 + i * 0.9) + i * 1.7)) : 0.2;
-        CGFloat h = MAX(2, round(level * 6) * 2);
-        [(i % 2 ? cream(0.9) : coral(1)) setFill];
-        NSRectFill(NSMakeRect(i * 3.5, 1, 2, h));
-    }
-}
-@end
-
-/** The Touch Bar's now-playing chip: the bouncing equalizer and the song title on a coral pill. Tap to open the controls. */
-@interface MusicChip : NSView
-@property Equalizer *equalizer;
-@property NSTextField *title;
-@end
-
-@implementation MusicChip
-
-- (instancetype)initWithFrame:(NSRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.wantsLayer = YES;
-    self.layer.cornerRadius = 8;
-    self.layer.backgroundColor = coral(0.16).CGColor;
-    self.equalizer = [Equalizer new];
-    self.title = [NSTextField labelWithString:@""];
-    self.title.font = systemFont(11, NSFontWeightSemibold);
-    self.title.textColor = cream(1);
-    self.title.lineBreakMode = NSLineBreakByTruncatingTail;
-    [self.title.widthAnchor constraintLessThanOrEqualToConstant:96].active = YES;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.equalizer, self.title]];
-    row.spacing = 7;
-    row.edgeInsets = NSEdgeInsetsMake(0, 10, 0, 10);
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:row];
-    [NSLayoutConstraint activateConstraints:@[
-        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [row.centerYAnchor constraintEqualToAnchor:self.centerYAnchor], [self.heightAnchor constraintEqualToConstant:30]]];
-    return self;
-}
-
-@end
-
 /**
  * A seek bar made of pixel blocks that fill in coral as the song plays, with a cream playhead.
  * Tap or drag it, on the Touch Bar or with the mouse; it seeks when you let go.
@@ -877,260 +827,6 @@ static NSDictionary *readJSON(NSString *path) {
 
 
 
-/** A stat tile in the menu bar card: a small caption over a big value on a faint rounded plate, with an optional bar. */
-@interface Tile : NSView
-@property NSTextField *caption, *value;
-@property Bar *bar;
-@end
-
-@implementation Tile
-
-- (instancetype)initWithBar:(BOOL)withBar {
-    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    self.wantsLayer = YES;
-    self.layer.cornerRadius = 10;
-    self.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.06].CGColor;
-    self.caption = label(systemFont(9, NSFontWeightSemibold), dimText());
-    self.value = label(numberFont(15, NSFontWeightBold), NSColor.whiteColor);
-    NSMutableArray *views = [NSMutableArray arrayWithObjects:self.caption, self.value, nil];
-    if (withBar) {
-        self.bar = [Bar new];
-        [views addObject:self.bar];
-    }
-    NSStackView *stack = [NSStackView stackViewWithViews:views];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 3;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
-        [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
-        [stack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [self.widthAnchor constraintEqualToConstant:136], [self.heightAnchor constraintEqualToConstant:62]]];
-    if (withBar) [self.bar.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
-    return self;
-}
-
-@end
-
-/**
- * One rendering of the focused session, wired to the app's actions: the Touch Bar's full-width row, or the hero card
- * at the top of the menu bar popover. The app owns the state and pushes the same values into both.
- */
-@interface Panel : NSObject
-@property BOOL card;
-@property Tile *tileModel, *tileContext, *tileCost, *tileLines, *tileCache, *tileLimit;
-@property NSButton *playPause;
-@property MusicChip *musicChip;
-@property NSStackView *mediaStrip;
-@property NSTextField *song, *songTime;
-@property PixelSeek *seek;
-@property Equalizer *equalizer;
-@property Critter *critter;
-@property Confetti *confetti;
-@property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
-@property Bar *bar;
-@property NSStackView *info, *stats, *askControls;
-@property HoldButton *allow;
-@property NSView *root;
-- (instancetype)initAsCard:(BOOL)card target:(id)target;
-@end
-
-@implementation Panel
-
-- (void)onTap:(NSView *)view target:(id)target action:(SEL)action {
-    NSClickGestureRecognizer *tap = [[NSClickGestureRecognizer alloc] initWithTarget:target action:action];
-    tap.allowedTouchTypes = NSTouchTypeMaskDirect;
-    [view addGestureRecognizer:tap];
-}
-
-- (instancetype)initAsCard:(BOOL)card target:(id)target {
-    if (!(self = [super init])) return nil;
-    self.card = card;
-    const CGFloat k = 1;
-    self.critter = [Critter new];
-    self.critter.scale = card ? 2.4 : 1;
-    self.confetti = [Confetti new];
-    self.thread = label(systemFont(card ? 10 : 8, NSFontWeightSemibold), rgb(0xF6B094, 0.9));
-    self.title = label(systemFont(card ? 22 : 14, NSFontWeightBold), NSColor.whiteColor);
-    self.subtitle = label(numberFont(card ? 13 : 12, NSFontWeightMedium), dimText());
-    self.subtitle.usesSingleLineMode = NO;
-    self.subtitle.lineBreakMode = NSLineBreakByWordWrapping;
-    self.subtitle.cell.truncatesLastVisibleLine = YES;
-    self.modelCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
-    self.model = label(systemFont(12 * k, NSFontWeightBold), rgb(0x87BFFF, 1));
-    self.context = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
-    self.rollCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
-    self.rollValue = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
-    [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
-    [self.thread.widthAnchor constraintLessThanOrEqualToConstant:card ? 280 : 200].active = YES;
-    self.bar = [Bar new];
-
-    [self onTap:self.thread target:target action:@selector(cycleSession)];
-    [self onTap:self.critter target:target action:@selector(cycleSession)];
-    [self onTap:self.title target:target action:@selector(jumpToTerminal)];
-    [self onTap:self.subtitle target:target action:@selector(subtitleTapped)];
-
-    NSStackView *ctxRow = [NSStackView stackViewWithViews:@[self.bar, self.context]];
-    ctxRow.spacing = 6;
-    NSTextField *ctxCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
-    ctxCaption.stringValue = @"CONTEXT";
-    self.stats = [NSStackView stackViewWithViews:@[column(self.modelCaption, self.model), column(ctxCaption, ctxRow), column(self.rollCaption, self.rollValue)]];
-    self.stats.spacing = 20;
-    [self.stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:target action:@selector(denyAsk)];
-    deny.bezelColor = rgb(0x8E2B2B, 1);
-    NSButton *terminal = [NSButton buttonWithTitle:@"Terminal" target:target action:@selector(skipAsk)];
-    self.allow = [HoldButton new];
-    self.allow.title = @"Hold to allow";
-    __weak id weakTarget = target;
-    self.allow.onHold = ^{ [weakTarget performSelector:@selector(allowAsk)]; };
-    self.askControls = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
-    self.askControls.spacing = 8;
-    self.askControls.hidden = YES;
-
-    [self buildMediaWithTarget:target];
-
-    NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(swiped:)];
-    swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
-    [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-    NSView *content = card ? [self cardLayout] : [self rowLayout];
-    [self.info addGestureRecognizer:swipe];
-    self.root = [NSView new];
-    for (NSView *v in @[content, self.confetti]) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.root addSubview:v];
-        [NSLayoutConstraint activateConstraints:@[
-            [v.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
-            [v.topAnchor constraintEqualToAnchor:self.root.topAnchor], [v.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor]]];
-    }
-    return self;
-}
-
-static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL action) {
-    NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label] target:target action:action];
-    b.toolTip = label;
-    return b;
-}
-
-/**
- * Music controls: a ♪ button that opens a strip with the song, previous / play-pause / next, and a seek slider with
- * elapsed and total time. On the Touch Bar the strip replaces the stats while open; in the card it is always shown.
- */
-- (void)buildMediaWithTarget:(id)target {
-    self.musicChip = [MusicChip new];
-    self.musicChip.hidden = YES;
-    [self onTap:self.musicChip target:target action:@selector(toggleMedia)];
-
-    self.equalizer = [Equalizer new];
-    self.song = label(systemFont(self.card ? 12 : 11, NSFontWeightSemibold), NSColor.whiteColor);
-    [self.song.widthAnchor constraintLessThanOrEqualToConstant:self.card ? 300 : 190].active = YES;
-    if (!self.card) [self.song.widthAnchor constraintGreaterThanOrEqualToConstant:110].active = YES;
-    NSStackView *nowPlaying = [NSStackView stackViewWithViews:@[self.equalizer, self.song]];
-    nowPlaying.spacing = 7;
-
-    NSButton *previous = symbolButton(@"backward.fill", @"Previous track", target, @selector(mediaPrevious));
-    NSButton *next = symbolButton(@"forward.fill", @"Next track", target, @selector(mediaNext));
-    for (NSButton *b in @[previous, next]) {
-        b.bordered = NO;
-        b.contentTintColor = cream(0.9);
-    }
-    self.playPause = symbolButton(@"play.fill", @"Play or pause", target, @selector(mediaPlayPause));
-    self.playPause.bezelColor = coral(1);
-    self.playPause.contentTintColor = NSColor.whiteColor;
-    if (self.card) self.playPause.bezelStyle = NSBezelStyleCircular;
-
-    self.seek = [PixelSeek new];
-    __weak id weakTarget = target;
-    self.seek.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(seekToFraction:) withObject:@(fraction)]; };
-    self.songTime = label(numberFont(10, NSFontWeightMedium), cream(0.6));
-    [self.songTime setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-    NSStackView *controls = [NSStackView stackViewWithViews:@[previous, self.playPause, next]];
-    controls.spacing = self.card ? 4 : 2;
-    for (NSButton *b in controls.arrangedSubviews) [b.widthAnchor constraintEqualToConstant:self.card ? 30 : 42].active = YES;
-    NSStackView *timeline = [NSStackView stackViewWithViews:@[self.seek, self.songTime]];
-    timeline.spacing = 8;
-
-    if (self.card) {
-        NSStackView *row = [NSStackView stackViewWithViews:@[controls, timeline]];
-        row.spacing = 10;
-        self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, row]];
-        self.mediaStrip.orientation = NSUserInterfaceLayoutOrientationVertical;
-        self.mediaStrip.alignment = NSLayoutAttributeLeading;
-        self.mediaStrip.spacing = 6;
-        self.mediaStrip.edgeInsets = NSEdgeInsetsMake(10, 12, 10, 12);
-    } else {
-        NSButton *close = symbolButton(@"xmark", @"Close music controls", target, @selector(toggleMedia));
-        close.bordered = NO;
-        close.contentTintColor = cream(0.45);
-        [close.widthAnchor constraintEqualToConstant:30].active = YES;
-        self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, controls, timeline, close]];
-        self.mediaStrip.spacing = 10;
-        self.mediaStrip.edgeInsets = NSEdgeInsetsMake(0, 10, 0, 4);
-    }
-    self.mediaStrip.wantsLayer = YES;
-    self.mediaStrip.layer.cornerRadius = self.card ? 12 : 8;
-    self.mediaStrip.layer.backgroundColor = coral(self.card ? 0.10 : 0.12).CGColor;
-    self.mediaStrip.hidden = YES;
-}
-
-/** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
-- (NSView *)rowLayout {
-    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
-    self.info.spacing = 12;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls]];
-    row.spacing = 12;
-    [row setCustomSpacing:18 afterView:self.info];
-    return row;
-}
-
-/** The menu bar hero: a big critter beside the status, permission buttons when waiting, then a grid of stat tiles. */
-- (NSView *)cardLayout {
-    NSStackView *text = [NSStackView stackViewWithViews:@[self.thread, self.title, self.subtitle]];
-    text.orientation = NSUserInterfaceLayoutOrientationVertical;
-    text.alignment = NSLayoutAttributeLeading;
-    text.spacing = 3;
-    [self.subtitle.widthAnchor constraintEqualToConstant:270].active = YES;
-    [self.title.widthAnchor constraintLessThanOrEqualToConstant:270].active = YES;
-    self.info = [NSStackView stackViewWithViews:@[self.critter, text]];
-    self.info.spacing = 16;
-    self.info.alignment = NSLayoutAttributeCenterY;
-    self.tileModel = [[Tile alloc] initWithBar:NO];
-    self.tileContext = [[Tile alloc] initWithBar:YES];
-    self.tileCost = [[Tile alloc] initWithBar:NO];
-    self.tileLines = [[Tile alloc] initWithBar:NO];
-    self.tileCache = [[Tile alloc] initWithBar:NO];
-    self.tileLimit = [[Tile alloc] initWithBar:NO];
-    self.tileContext.caption.stringValue = @"CONTEXT";
-    self.tileCost.caption.stringValue = @"COST";
-    self.tileLines.caption.stringValue = @"LINES";
-    self.tileCache.caption.stringValue = @"CACHE";
-    self.tileLimit.caption.stringValue = @"SESSION";
-    NSGridView *grid = [NSGridView gridViewWithViews:@[@[self.tileModel, self.tileContext, self.tileCost],
-                                                       @[self.tileLines, self.tileCache, self.tileLimit]]];
-    grid.rowSpacing = 8;
-    grid.columnSpacing = 8;
-    grid.rowAlignment = NSGridRowAlignmentNone;
-    for (NSInteger i = 0; i < 2; i++) [grid rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
-    self.stats = [NSStackView stackViewWithViews:@[grid]];
-    NSStackView *card = [NSStackView stackViewWithViews:@[self.info, self.askControls, self.mediaStrip, self.stats]];
-    card.orientation = NSUserInterfaceLayoutOrientationVertical;
-    card.alignment = NSLayoutAttributeLeading;
-    card.spacing = 14;
-    [self.mediaStrip.widthAnchor constraintEqualToConstant:424].active = YES;
-    return card;
-}
-
-- (CGFloat)subtitleWidth:(BOOL)expanded { return self.card ? 270 : expanded ? 720 : 250; }
-
-@end
-
-
 /** "now" / "42s" / "12m" / "3h 5m" for a span of seconds. */
 static NSString *ago(double seconds) {
     if (seconds < 5) return @"now";
@@ -1180,6 +876,613 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     return @{@"mood": @(MoodReady), @"title": @"Ready", @"sub": idleLine};
 }
 
+static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL action) {
+    NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label] target:target action:action];
+    b.toolTip = label;
+    return b;
+}
+
+/** A colour that follows the system theme: one value in light mode, another in dark. */
+static NSColor *adaptive(int light, int dark, CGFloat alpha) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        BOOL isDark = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+        return rgb(isDark ? dark : light, alpha);
+    }];
+}
+static NSColor *popInk(void) { return adaptive(0x2B2622, 0xF4EFE9, 1); }
+static NSColor *popDim(void) { return adaptive(0x2B2622, 0xF4EFE9, 0.58); }
+static NSColor *popPlate(CGFloat alpha) { return adaptive(0x2B2622, 0xFFFFFF, alpha); }
+static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
+
+/** Album art drawn as chunky pixels: the cover shrunk to 16x16, then scaled up without smoothing. */
+@interface PixelArt : NSView
+@property NSImage *image;
+@property CGFloat side;
+@end
+
+@implementation PixelArt
+- (NSSize)intrinsicContentSize { return NSMakeSize(self.side ?: 32, self.side ?: 32); }
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:3 yRadius:3];
+    [NSGraphicsContext saveGraphicsState];
+    [frame addClip];
+    if (self.image) {
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationNone;
+        [self.image drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+    } else {
+        [coral(0.35) setFill];
+        NSRectFill(self.bounds);
+        [cream(0.9) setFill];
+        CGFloat u = self.bounds.size.width / 8;
+        for (NSArray *dot in @[@[@4, @2], @[@4, @3], @[@4, @4], @[@4, @5], @[@3, @5], @[@2, @5], @[@2, @6], @[@3, @6], @[@5, @2], @[@6, @3]])
+            NSRectFill(NSMakeRect([dot[0] doubleValue] * u, self.bounds.size.height - ([dot[1] doubleValue] + 1) * u, u, u));
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+/** The Touch Bar's now-playing chip: just the pixelated album art, dimmed while paused. Tap to open the controls. */
+@interface MusicChip : NSView
+@property PixelArt *art;
+@property (nonatomic) BOOL playing;
+@end
+
+@implementation MusicChip
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.art = [PixelArt new];
+    self.art.side = 26;
+    self.art.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:self.art];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.art.centerXAnchor constraintEqualToAnchor:self.centerXAnchor], [self.art.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.widthAnchor constraintEqualToConstant:40], [self.heightAnchor constraintEqualToConstant:30]]];
+    return self;
+}
+
+- (void)setPlaying:(BOOL)playing {
+    _playing = playing;
+    self.art.alphaValue = playing ? 1 : 0.45;
+}
+
+@end
+
+/** Previous / play-pause / next, with play-pause as the one coral button; returns the stack and hands back play-pause. */
+static NSStackView *transportControls(id target, CGFloat width, NSButton *__strong *playPause) {
+    NSButton *previous = symbolButton(@"backward.fill", @"Previous track", target, @selector(mediaPrevious));
+    NSButton *next = symbolButton(@"forward.fill", @"Next track", target, @selector(mediaNext));
+    for (NSButton *b in @[previous, next]) {
+        b.bordered = NO;
+        b.contentTintColor = width > 40 ? cream(0.9) : popInk();
+    }
+    NSButton *play = symbolButton(@"play.fill", @"Play or pause", target, @selector(mediaPlayPause));
+    play.bezelColor = coral(1);
+    play.contentTintColor = NSColor.whiteColor;
+    if (width <= 40) play.bezelStyle = NSBezelStyleCircular;
+    *playPause = play;
+    NSStackView *controls = [NSStackView stackViewWithViews:@[previous, play, next]];
+    controls.spacing = width > 40 ? 2 : 4;
+    for (NSButton *b in controls.arrangedSubviews) [b.widthAnchor constraintEqualToConstant:width].active = YES;
+    return controls;
+}
+
+/** One session on the stage: its critter, its name underneath, and a speech bubble when it is asking something. */
+@interface Actor : NSView
+@property Critter *critter;
+@property NSTextField *name, *bubble;
+@property (copy) void (^onClick)(void);
+@end
+
+@implementation Actor
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.critter = [Critter new];
+    self.critter.clickThrough = YES;
+    self.name = [NSTextField labelWithString:@""];
+    self.name.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightSemibold];
+    self.name.alignment = NSTextAlignmentCenter;
+    self.name.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.bubble = [NSTextField labelWithString:@""];
+    self.bubble.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightBold];
+    self.bubble.textColor = rgb(0x2A1915, 1);
+    self.bubble.drawsBackground = YES;
+    self.bubble.backgroundColor = cream(1);
+    self.bubble.wantsLayer = YES;
+    self.bubble.layer.cornerRadius = 4;
+    self.bubble.lineBreakMode = NSLineBreakByTruncatingTail;
+    for (NSView *v in @[self.critter, self.name, self.bubble]) [self addSubview:v];
+    return self;
+}
+
+- (NSView *)hitTest:(NSPoint)point { return NSPointInRect([self convertPoint:point fromView:self.superview], self.bounds) ? self : nil; }
+- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event { if (self.onClick) self.onClick(); }
+
+/** Lays the actor out with its critter at the given scale; the front actor is drawn bigger and lower on the stage. */
+- (void)layoutWithScale:(CGFloat)scale {
+    self.critter.scale = scale;
+    NSSize c = self.critter.intrinsicContentSize;
+    CGFloat w = self.bounds.size.width;
+    self.name.frame = NSMakeRect(0, 0, w, 14);
+    self.critter.frame = NSMakeRect((w - c.width) / 2 + 6 * scale, 15, c.width, c.height);
+    [self.bubble sizeToFit];
+    NSSize b = self.bubble.frame.size;
+    CGFloat bw = MIN(b.width + 10, w + 30);
+    self.bubble.frame = NSMakeRect((w - bw) / 2, NSMaxY(self.critter.frame) - 2, bw, b.height + 2);
+}
+
+@end
+
+/**
+ * The pixel stage at the top of the menu: every open session as a critter, a sun by day and a moon by night (it follows
+ * the system theme), the session that needs you stepping forward with its question in a speech bubble.
+ */
+@interface StageView : NSView
+@property NSMutableDictionary<NSString *, Actor *> *actors;
+@property NSArray<NSString *> *order;
+@property NSString *front;
+@property NSTextField *caption;
+@end
+
+@implementation StageView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.actors = [NSMutableDictionary new];
+    self.caption = [NSTextField labelWithString:@""];
+    self.caption.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightSemibold];
+    [self addSubview:self.caption];
+    return self;
+}
+
+- (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, 138); }
+
+- (BOOL)isDark { return [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua; }
+
+- (void)drawRect:(NSRect)dirty {
+    BOOL dark = self.isDark;
+    NSRect b = self.bounds;
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:b xRadius:12 yRadius:12];
+    [NSGraphicsContext saveGraphicsState];
+    [shape addClip];
+    NSGradient *sky = dark ? [[NSGradient alloc] initWithStartingColor:rgb(0x2A2232, 1) endingColor:rgb(0x3E2C38, 1)]
+                           : [[NSGradient alloc] initWithStartingColor:rgb(0x9FD1F2, 1) endingColor:rgb(0xF7E3CF, 1)];
+    [sky drawInRect:b angle:-90];
+    CGFloat ground = 40;
+    [(dark ? rgb(0x47303A, 1) : rgb(0xC9A27F, 1)) setFill];
+    NSRectFill(NSMakeRect(0, 0, b.size.width, ground));
+    [(dark ? rgb(0x553844, 1) : rgb(0xD9B592, 1)) setFill];
+    NSRectFill(NSMakeRect(0, ground - 3, b.size.width, 3));
+    const CGFloat u = 4;
+    NSArray<NSString *> *disc = @[@"..XXXX..", @".XXXXXX.", @"XXXXXXXX", @"XXXXXXXX", @"XXXXXXXX", @"XXXXXXXX", @".XXXXXX.", @"..XXXX.."];
+    NSColor *body = dark ? cream(0.9) : coral(1);
+    [disc enumerateObjectsUsingBlock:^(NSString *row, NSUInteger y, BOOL *stop) {
+        for (NSUInteger x = 0; x < row.length; x++) {
+            BOOL bite = dark && x >= 5 && y >= 1 && y <= 6;
+            if ([row characterAtIndex:x] != 'X' || bite) continue;
+            [body setFill];
+            NSRectFill(NSMakeRect(b.size.width - 52 + x * u, b.size.height - 18 - y * u, u, u));
+        }
+    }];
+    if (dark) {
+        [cream(0.7) setFill];
+        for (NSArray *star in @[@[@40, @30], @[@120, @20], @[@210, @34], @[@290, @16], @[@170, @52]])
+            NSRectFill(NSMakeRect([star[0] doubleValue], b.size.height - [star[1] doubleValue], 2, 2));
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (void)viewDidChangeEffectiveAppearance { self.needsDisplay = YES; }
+
+/** Places the actors evenly across the stage, the front one bigger and lower. */
+- (void)layout {
+    [super layout];
+    NSRect b = self.bounds;
+    self.caption.textColor = self.isDark ? cream(0.75) : rgb(0x2B2622, 0.7);
+    [self.caption sizeToFit];
+    self.caption.frame = NSMakeRect(12, b.size.height - 22, self.caption.frame.size.width, 14);
+    NSUInteger n = self.order.count;
+    CGFloat slot = n ? MIN(84, (b.size.width - 24) / n) : 84;
+    CGFloat start = (b.size.width - slot * n) / 2;
+    [self.order enumerateObjectsUsingBlock:^(NSString *sid, NSUInteger i, BOOL *stop) {
+        Actor *a = self.actors[sid];
+        BOOL front = [sid isEqual:self.front];
+        a.frame = NSMakeRect(start + i * slot - (front ? 10 : 0), front ? 6 : 20, slot + (front ? 20 : 0), 104);
+        a.name.textColor = self.isDark ? cream(0.8) : rgb(0x2B2622, 0.8);
+        [a layoutWithScale:front ? 2.0 : (n > 5 ? 1.25 : 1.5)];
+    }];
+}
+
+@end
+
+/** The slim music panel in the menu: pixel album art, the song, transport controls and the pixel seek bar. */
+@interface MusicCard : NSView
+@property PixelArt *art;
+@property NSTextField *song, *time;
+@property NSButton *playPause;
+@property PixelSeek *seek;
+@end
+
+@implementation MusicCard
+
+- (instancetype)initWithTarget:(id)target {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.art = [PixelArt new];
+    self.art.side = 40;
+    self.song = label(systemFont(12, NSFontWeightSemibold), popInk());
+    [self.song setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *line = [NSStackView stackViewWithViews:@[self.song]];
+    NSButton *play = nil;
+    NSStackView *controls = transportControls(target, 26, &play);
+    self.playPause = play;
+    self.seek = [PixelSeek new];
+    __weak id weakTarget = target;
+    self.seek.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(seekToFraction:) withObject:@(fraction)]; };
+    self.time = label(numberFont(10, NSFontWeightMedium), popDim());
+    [self.time setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *bottom = [NSStackView stackViewWithViews:@[controls, self.seek, self.time]];
+    bottom.spacing = 8;
+    NSStackView *text = [NSStackView stackViewWithViews:@[line, bottom]];
+    text.orientation = NSUserInterfaceLayoutOrientationVertical;
+    text.alignment = NSLayoutAttributeLeading;
+    text.spacing = 3;
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.art, text]];
+    row.spacing = 12;
+    row.edgeInsets = NSEdgeInsetsMake(10, 10, 10, 12);
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor], [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+    return self;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    [coral(0.13) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12] fill];
+}
+
+@end
+
+/**
+ * One session in the menu list: critter, name and what it is doing, context and cost. A session waiting on you expands
+ * with the exact command and Deny / Hold to allow / Open terminal. Clicking the row opens the session's terminal.
+ */
+@interface SessionRow : NSView
+@property NSString *sid;
+@property Critter *critter;
+@property NSTextField *name, *doing, *meta, *command;
+@property Bar *bar;
+@property NSStackView *askControls;
+@property HoldButton *allow;
+@property BOOL waiting;
+@property (copy) void (^onClick)(void);
+- (instancetype)initWithSid:(NSString *)sid target:(id)target;
+- (void)showSession:(NSDictionary *)s stats:(NSDictionary *)j;
+@end
+
+@implementation SessionRow
+
+- (instancetype)initWithSid:(NSString *)sid target:(id)target {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.sid = sid;
+    self.critter = [Critter new];
+    self.critter.scale = 0.8;
+    self.critter.clickThrough = YES;
+    self.critter.hue = sessionHue(sid);
+    self.name = label(systemFont(13, NSFontWeightSemibold), popInk());
+    self.doing = label(systemFont(11.5, NSFontWeightRegular), popDim());
+    self.meta = label(numberFont(11, NSFontWeightMedium), popDim());
+    self.bar = [Bar new];
+    [self.bar.widthAnchor constraintEqualToConstant:42].active = YES;
+    for (NSTextField *f in @[self.name, self.doing])
+        [f setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *text = [NSStackView stackViewWithViews:@[self.name, self.doing]];
+    text.orientation = NSUserInterfaceLayoutOrientationVertical;
+    text.alignment = NSLayoutAttributeLeading;
+    text.spacing = 1;
+    NSStackView *right = [NSStackView stackViewWithViews:@[self.meta, self.bar]];
+    right.orientation = NSUserInterfaceLayoutOrientationVertical;
+    right.alignment = NSLayoutAttributeTrailing;
+    right.spacing = 4;
+    [right setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *line = [NSStackView stackViewWithViews:@[self.critter, text, [NSView new], right]];
+    line.spacing = 10;
+
+    self.command = label([NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium], adaptive(0x5A2A1C, 0xF5E6D3, 1));
+    self.command.drawsBackground = YES;
+    self.command.backgroundColor = popPlate(0.08);
+    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:target action:@selector(denyFromRow:)];
+    deny.identifier = sid;
+    NSButton *terminal = [NSButton buttonWithTitle:@"Open terminal" target:target action:@selector(skipFromRow:)];
+    terminal.identifier = sid;
+    self.allow = [HoldButton new];
+    self.allow.title = @"Hold to allow";
+    __weak id weakTarget = target;
+    self.allow.onHold = ^{ [weakTarget performSelector:@selector(allowFromRow:) withObject:sid]; };
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
+    buttons.spacing = 8;
+    self.askControls = [NSStackView stackViewWithViews:@[self.command, buttons]];
+    self.askControls.orientation = NSUserInterfaceLayoutOrientationVertical;
+    self.askControls.alignment = NSLayoutAttributeLeading;
+    self.askControls.spacing = 8;
+    self.askControls.edgeInsets = NSEdgeInsetsMake(0, 46, 0, 0);
+    self.askControls.hidden = YES;
+
+    NSStackView *stack = [NSStackView stackViewWithViews:@[line, self.askControls]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 8;
+    stack.edgeInsets = NSEdgeInsetsMake(8, 8, 8, 10);
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:self.topAnchor], [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [line.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-18],
+        [self.command.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-64]]];
+    return self;
+}
+
+- (void)showSession:(NSDictionary *)s stats:(NSDictionary *)j {
+    double now = NSDate.date.timeIntervalSince1970, t = [s[@"t"] doubleValue];
+    NSDictionary *d = describeSession(s, [s[@"e"] isEqual:@"Stop"] ? [@"Finished " stringByAppendingFormat:@"%@ ago", ago(now - t)]
+                                                                   : [@"Idle " stringByAppendingString:ago(now - t)]);
+    Mood mood = [d[@"mood"] integerValue];
+    NSDictionary *ask = s[@"ask"];
+    self.waiting = mood == MoodNeedsYou;
+    self.critter.mood = mood;
+    self.critter.prop = d[@"prop"];
+    self.name.stringValue = j[@"session_name"] ?: [s[@"cwd"] lastPathComponent] ?: @"Claude";
+    NSString *doing = ask ? [NSString stringWithFormat:@"Wants to use %@", ask[@"tool"] ?: @"a tool"] : d[@"sub"];
+    NSDate *turn = turnStartOf(s);
+    if (mood == MoodThinking && turn) doing = [doing stringByAppendingFormat:@" · %@", ago(-turn.timeIntervalSinceNow)];
+    self.doing.stringValue = doing;
+    self.doing.textColor = self.waiting ? adaptive(0xC0392B, 0xFF9A90, 1) : popDim();
+    double context = [[j valueForKeyPath:@"context_window.used_percentage"] doubleValue];
+    NSNumber *cost = [j valueForKeyPath:@"cost.total_cost_usd"];
+    BOOL hasStats = j[@"context_window"] != nil;
+    self.meta.stringValue = !hasStats ? @"" : cost ? [NSString stringWithFormat:@"%.0f%% · $%.2f", context, cost.doubleValue]
+                                                   : [NSString stringWithFormat:@"%.0f%%", context];
+    self.bar.hidden = !hasStats;
+    self.bar.fraction = context / 100;
+    self.bar.color = ramp(context);
+    self.bar.needsDisplay = YES;
+    self.command.stringValue = [NSString stringWithFormat:@"  %@  ", [ask[@"summary"] length] ? ask[@"summary"] : @"(see terminal)"];
+    self.askControls.hidden = !ask;
+    self.allow.hidden = ![ask[@"allowable"] boolValue];
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:10 yRadius:10];
+    if (self.waiting) {
+        [rgb(0xFF5F5F, 0.12) setFill];
+        [shape fill];
+        [rgb(0xFF5F5F, 0.35) setStroke];
+        [shape stroke];
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event { if (self.onClick) self.onClick(); }
+
+@end
+
+/**
+ * What sits in the menu bar. With one session: the critter with its context ring and the state in words ("Noodling…
+ * 1:45"). With several: the whole team as tiny critters. Either way a red pill when a session needs you, gold for Done!.
+ */
+@interface MenuBarView : NSView
+@property Critter *critter;
+@property NSTextField *title, *time;
+@property NSStackView *text, *team;
+@property NSColor *pill;
+@end
+
+@implementation MenuBarView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.critter = [Critter new];
+    self.critter.scale = 0.7;
+    self.critter.showsRing = YES;
+    self.critter.clickThrough = YES;
+    self.team = [NSStackView stackViewWithViews:@[]];
+    self.team.spacing = -4;
+    self.title = label(systemFont(12, NSFontWeightSemibold), NSColor.labelColor);
+    self.time = label(numberFont(11, NSFontWeightMedium), NSColor.secondaryLabelColor);
+    self.text = [NSStackView stackViewWithViews:@[self.title, self.time]];
+    self.text.spacing = 5;
+    self.text.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.team, self.text]];
+    row.spacing = 3;
+    row.edgeInsets = NSEdgeInsetsMake(0, 1, 0, 4);
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor], [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+    return self;
+}
+
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)drawRect:(NSRect)dirty {
+    if (!self.pill || self.text.hidden) return;
+    NSRect r = NSInsetRect([self convertRect:self.text.bounds fromView:self.text], 0, 2.5);
+    [self.pill setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:r.size.height / 2 yRadius:r.size.height / 2] fill];
+}
+
+/** Shows one tiny critter per session (up to six) in place of the single critter, reusing views by session. */
+- (void)showTeam:(NSArray<NSDictionary *> *)members {
+    while (self.team.arrangedSubviews.count > members.count) [self.team removeView:self.team.arrangedSubviews.lastObject];
+    while (self.team.arrangedSubviews.count < members.count) {
+        Critter *c = [Critter new];
+        c.scale = 0.6;
+        c.clickThrough = YES;
+        [self.team addArrangedSubview:c];
+    }
+    [members enumerateObjectsUsingBlock:^(NSDictionary *m, NSUInteger i, BOOL *stop) {
+        Critter *c = (Critter *)self.team.arrangedSubviews[i];
+        c.hue = m[@"hue"];
+        c.mood = [m[@"mood"] integerValue];
+        c.prop = m[@"prop"];
+    }];
+    self.team.hidden = members.count == 0;
+    self.critter.hidden = members.count > 0;
+}
+
+@end
+
+/** The Touch Bar's full-width status row, wired to the app's actions; the app owns the state and pushes values in. */
+@interface Panel : NSObject
+@property NSButton *playPause;
+@property MusicChip *musicChip;
+@property PixelArt *art;
+@property NSStackView *mediaStrip;
+@property NSTextField *song, *songTime;
+@property PixelSeek *seek;
+@property Critter *critter;
+@property Confetti *confetti;
+@property NSTextField *thread, *title, *subtitle, *modelCaption, *model, *context, *rollCaption, *rollValue;
+@property Bar *bar;
+@property NSStackView *info, *stats, *askControls;
+@property HoldButton *allow;
+@property NSView *root;
+- (instancetype)initWithTarget:(id)target;
+@end
+
+@implementation Panel
+
+- (void)onTap:(NSView *)view target:(id)target action:(SEL)action {
+    NSClickGestureRecognizer *tap = [[NSClickGestureRecognizer alloc] initWithTarget:target action:action];
+    tap.allowedTouchTypes = NSTouchTypeMaskDirect;
+    [view addGestureRecognizer:tap];
+}
+
+- (instancetype)initWithTarget:(id)target {
+    if (!(self = [super init])) return nil;
+    const CGFloat k = 1;
+    self.critter = [Critter new];
+    self.confetti = [Confetti new];
+    self.thread = label(systemFont(8, NSFontWeightSemibold), rgb(0xF6B094, 0.9));
+    self.title = label(systemFont(14, NSFontWeightBold), NSColor.whiteColor);
+    self.subtitle = label(numberFont(12, NSFontWeightMedium), dimText());
+    self.subtitle.usesSingleLineMode = NO;
+    self.subtitle.lineBreakMode = NSLineBreakByWordWrapping;
+    self.subtitle.cell.truncatesLastVisibleLine = YES;
+    self.modelCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
+    self.model = label(systemFont(12 * k, NSFontWeightBold), rgb(0x87BFFF, 1));
+    self.context = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
+    self.rollCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
+    self.rollValue = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
+    [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
+    [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
+    self.bar = [Bar new];
+
+    [self onTap:self.thread target:target action:@selector(cycleSession)];
+    [self onTap:self.critter target:target action:@selector(cycleSession)];
+    [self onTap:self.title target:target action:@selector(jumpToTerminal)];
+    [self onTap:self.subtitle target:target action:@selector(subtitleTapped)];
+
+    NSStackView *ctxRow = [NSStackView stackViewWithViews:@[self.bar, self.context]];
+    ctxRow.spacing = 6;
+    NSTextField *ctxCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
+    ctxCaption.stringValue = @"CONTEXT";
+    self.stats = [NSStackView stackViewWithViews:@[column(self.modelCaption, self.model), column(ctxCaption, ctxRow), column(self.rollCaption, self.rollValue)]];
+    self.stats.spacing = 20;
+    [self.stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:target action:@selector(denyAsk)];
+    deny.bezelColor = rgb(0x8E2B2B, 1);
+    NSButton *terminal = [NSButton buttonWithTitle:@"Terminal" target:target action:@selector(skipAsk)];
+    self.allow = [HoldButton new];
+    self.allow.title = @"Hold to allow";
+    __weak id weakTarget = target;
+    self.allow.onHold = ^{ [weakTarget performSelector:@selector(allowAsk)]; };
+    self.askControls = [NSStackView stackViewWithViews:@[deny, self.allow, terminal]];
+    self.askControls.spacing = 8;
+    self.askControls.hidden = YES;
+
+    [self buildMediaWithTarget:target];
+
+    NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(swiped:)];
+    swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
+    [self.title setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self.subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSView *content = [self rowLayout];
+    [self.info addGestureRecognizer:swipe];
+    self.root = [NSView new];
+    for (NSView *v in @[content, self.confetti]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.root addSubview:v];
+        [NSLayoutConstraint activateConstraints:@[
+            [v.leadingAnchor constraintEqualToAnchor:self.root.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:self.root.trailingAnchor],
+            [v.topAnchor constraintEqualToAnchor:self.root.topAnchor], [v.bottomAnchor constraintEqualToAnchor:self.root.bottomAnchor]]];
+    }
+    return self;
+}
+
+
+/**
+ * Music controls: a ♪ button that opens a strip with the song, previous / play-pause / next, and a seek slider with
+ * elapsed and total time. On the Touch Bar the strip replaces the stats while open; in the card it is always shown.
+ */
+- (void)buildMediaWithTarget:(id)target {
+    self.musicChip = [MusicChip new];
+    self.musicChip.hidden = YES;
+    [self onTap:self.musicChip target:target action:@selector(toggleMedia)];
+
+    self.art = [PixelArt new];
+    self.art.side = 20;
+    self.song = label(systemFont(11, NSFontWeightSemibold), NSColor.whiteColor);
+    [self.song.widthAnchor constraintLessThanOrEqualToConstant:190].active = YES;
+    [self.song.widthAnchor constraintGreaterThanOrEqualToConstant:110].active = YES;
+    NSStackView *nowPlaying = [NSStackView stackViewWithViews:@[self.art, self.song]];
+    nowPlaying.spacing = 7;
+
+    NSStackView *controls = transportControls(target, 42, &_playPause);
+    self.seek = [PixelSeek new];
+    __weak id weakTarget = target;
+    self.seek.onSeek = ^(CGFloat fraction) { [weakTarget performSelector:@selector(seekToFraction:) withObject:@(fraction)]; };
+    self.songTime = label(numberFont(10, NSFontWeightMedium), cream(0.6));
+    [self.songTime setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *timeline = [NSStackView stackViewWithViews:@[self.seek, self.songTime]];
+    timeline.spacing = 8;
+
+    NSButton *close = symbolButton(@"xmark", @"Close music controls", target, @selector(toggleMedia));
+    close.bordered = NO;
+    close.contentTintColor = cream(0.45);
+    [close.widthAnchor constraintEqualToConstant:30].active = YES;
+    self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, controls, timeline, close]];
+    self.mediaStrip.spacing = 10;
+    self.mediaStrip.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 4);
+    self.mediaStrip.wantsLayer = YES;
+    self.mediaStrip.layer.cornerRadius = 8;
+    self.mediaStrip.layer.backgroundColor = coral(0.12).CGColor;
+    self.mediaStrip.hidden = YES;
+}
+
+/** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
+- (NSView *)rowLayout {
+    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
+    self.info.spacing = 12;
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.askControls]];
+    row.spacing = 12;
+    [row setCustomSpacing:18 afterView:self.info];
+    return row;
+}
+
+- (CGFloat)subtitleWidth:(BOOL)expanded { return expanded ? 720 : 250; }
+
+@end
+
+
 /** One account usage limit in the popover footer: "5H", a thin bar coloured by how full it is, the percentage, and when it resets. */
 @interface LimitMeter : NSView
 @property NSTextField *caption, *percent, *resets;
@@ -1223,195 +1526,17 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 
 @end
 
-/**
- * A row of dots, one per session, in each session's colour: pulsing while it works, blinking red when it needs you,
- * gold when it just finished, hollow when idle. The focused session's dot sits on a small underline.
- */
-@interface SessionDots : NSView
-@property NSArray<NSDictionary *> *dots;
-@property CGFloat size;
-@property NSTimeInterval t;
-@end
-
-@implementation SessionDots
-
-- (NSSize)intrinsicContentSize {
-    CGFloat d = self.size ?: 6;
-    return NSMakeSize(MAX(1, self.dots.count) * d * 1.7 - d * 0.7, d + 5);
-}
-
-- (NSView *)hitTest:(NSPoint)point { return nil; }
-
-- (void)drawRect:(NSRect)dirty {
-    CGFloat d = self.size ?: 6, y = self.bounds.size.height - d - 1;
-    [self.dots enumerateObjectsUsingBlock:^(NSDictionary *dot, NSUInteger i, BOOL *stop) {
-        NSRect box = NSMakeRect(i * d * 1.7, y, d, d);
-        NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(box, 0.6, 0.6)];
-        NSColor *hue = dot[@"hue"];
-        switch ([dot[@"mood"] integerValue]) {
-            case MoodNeedsYou: [rgb(0xFF5F5F, fmod(self.t, 1) < 0.6 ? 1 : 0.35) setFill]; [circle fill]; break;
-            case MoodThinking: [[hue colorWithAlphaComponent:0.55 + 0.45 * sin(self.t * 4 + i)] setFill]; [circle fill]; break;
-            case MoodDone: [rgb(0xFFD75F, 1) setFill]; [circle fill]; break;
-            default:
-                [[hue colorWithAlphaComponent:0.85] setStroke];
-                circle.lineWidth = 1.2;
-                [circle stroke];
-        }
-        if (![dot[@"focused"] boolValue]) return;
-        [[NSColor colorWithWhite:1 alpha:0.7] setFill];
-        NSRectFill(NSMakeRect(NSMinX(box) + d * 0.15, 0, d * 0.7, 1.2));
-    }];
-}
-
-@end
-
-/**
- * What sits in the menu bar: the critter with its context ring, the state in words with elapsed time ("Noodling… 1:45"),
- * a pulsing red pill for Needs you or a gold one for Done!, and a dot per open session.
- */
-@interface MenuBarView : NSView
-@property Critter *critter;
-@property NSTextField *title, *time;
-@property NSStackView *text;
-@property SessionDots *dots;
-@property NSColor *pill;
-@property NSTimeInterval t;
-@end
-
-@implementation MenuBarView
-
-- (instancetype)initWithFrame:(NSRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.critter = [Critter new];
-    self.critter.scale = 0.7;
-    self.critter.showsRing = YES;
-    self.critter.clickThrough = YES;
-    self.title = label(systemFont(12, NSFontWeightSemibold), NSColor.labelColor);
-    self.time = label(numberFont(11, NSFontWeightMedium), NSColor.secondaryLabelColor);
-    self.text = [NSStackView stackViewWithViews:@[self.title, self.time]];
-    self.text.spacing = 5;
-    self.text.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
-    self.dots = [SessionDots new];
-    self.dots.size = 6;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.text, self.dots]];
-    row.spacing = 3;
-    row.edgeInsets = NSEdgeInsetsMake(0, 1, 0, 5);
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:row];
-    [NSLayoutConstraint activateConstraints:@[
-        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [row.topAnchor constraintEqualToAnchor:self.topAnchor], [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
-    return self;
-}
-
-- (NSView *)hitTest:(NSPoint)point { return nil; }
-
-- (void)drawRect:(NSRect)dirty {
-    if (!self.pill || self.text.hidden) return;
-    NSRect r = NSInsetRect([self convertRect:self.text.bounds fromView:self.text], 0, 2.5);
-    [self.pill setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:r.size.height / 2 yRadius:r.size.height / 2] fill];
-}
-
-@end
-
-/** One unfocused session in the menu bar list: its critter, name, what it is doing, context and cost. Click to focus it, ↗ to jump to it. */
-@interface SessionRow : NSView
-@property NSString *sid;
-@property Critter *critter;
-@property NSTextField *name, *doing, *percent, *cost;
-@property Bar *bar;
-@property (copy) void (^onClick)(void);
-- (instancetype)initWithSid:(NSString *)sid target:(id)target;
-- (void)showSession:(NSDictionary *)s stats:(NSDictionary *)j;
-@end
-
-@implementation SessionRow
-
-- (instancetype)initWithSid:(NSString *)sid target:(id)target {
-    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    self.sid = sid;
-    self.wantsLayer = YES;
-    self.layer.cornerRadius = 9;
-    self.critter = [Critter new];
-    self.critter.scale = 0.75;
-    self.critter.clickThrough = YES;
-    self.critter.hue = sessionHue(sid);
-    self.name = label(systemFont(12, NSFontWeightSemibold), NSColor.whiteColor);
-    self.doing = label(numberFont(11, NSFontWeightRegular), dimText());
-    self.percent = label(numberFont(11, NSFontWeightSemibold), NSColor.whiteColor);
-    self.cost = label(numberFont(11, NSFontWeightRegular), rgb(0xF6C177, 1));
-    self.bar = [Bar new];
-    for (NSTextField *f in @[self.name, self.doing])
-        [f setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *text = [NSStackView stackViewWithViews:@[self.name, self.doing]];
-    text.orientation = NSUserInterfaceLayoutOrientationVertical;
-    text.alignment = NSLayoutAttributeLeading;
-    text.spacing = 0;
-    NSStackView *meter = [NSStackView stackViewWithViews:@[self.bar, self.percent]];
-    meter.spacing = 5;
-    NSStackView *numbers = [NSStackView stackViewWithViews:@[meter, self.cost]];
-    numbers.orientation = NSUserInterfaceLayoutOrientationVertical;
-    numbers.alignment = NSLayoutAttributeTrailing;
-    numbers.spacing = 1;
-    [numbers setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSButton *jump = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.up.forward.square" accessibilityDescription:@"Open terminal"]
-                                        target:target action:@selector(jumpFromRow:)];
-    jump.identifier = sid;
-    jump.bordered = NO;
-    jump.contentTintColor = dimText();
-    jump.toolTip = @"Open this session's terminal";
-    NSStackView *line = [NSStackView stackViewWithViews:@[self.critter, text, [NSView new], numbers, jump]];
-    line.spacing = 9;
-    line.edgeInsets = NSEdgeInsetsMake(4, 6, 4, 8);
-    line.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:line];
-    [NSLayoutConstraint activateConstraints:@[
-        [line.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [line.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [line.topAnchor constraintEqualToAnchor:self.topAnchor], [line.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
-    return self;
-}
-
-- (void)showSession:(NSDictionary *)s stats:(NSDictionary *)j {
-    double now = NSDate.date.timeIntervalSince1970, t = [s[@"t"] doubleValue];
-    NSDictionary *d = describeSession(s, [s[@"e"] isEqual:@"Stop"] ? [@"Finished " stringByAppendingFormat:@"%@ ago", ago(now - t)]
-                                                                   : [@"Idle " stringByAppendingString:ago(now - t)]);
-    Mood mood = [d[@"mood"] integerValue];
-    self.critter.mood = mood;
-    self.critter.prop = d[@"prop"];
-    self.name.stringValue = j[@"session_name"] ?: [s[@"cwd"] lastPathComponent] ?: @"Claude";
-    NSString *doing = d[@"sub"];
-    NSDate *turn = turnStartOf(s);
-    if (mood == MoodThinking && turn) doing = [doing stringByAppendingFormat:@" · %@", ago(-turn.timeIntervalSinceNow)];
-    self.doing.stringValue = doing;
-    self.doing.textColor = mood == MoodNeedsYou ? rgb(0xFF8A80, 1) : dimText();
-    double context = [[j valueForKeyPath:@"context_window.used_percentage"] doubleValue];
-    BOOL hasStats = j[@"context_window"] != nil;
-    self.bar.fraction = context / 100;
-    self.bar.color = self.percent.textColor = ramp(context);
-    self.bar.needsDisplay = YES;
-    self.bar.hidden = !hasStats;
-    self.percent.stringValue = hasStats ? [NSString stringWithFormat:@"%.0f%%", context] : @"";
-    NSNumber *cost = [j valueForKeyPath:@"cost.total_cost_usd"];
-    self.cost.stringValue = cost ? [NSString stringWithFormat:@"$%.2f", cost.doubleValue] : @"";
-    self.layer.backgroundColor = (mood == MoodNeedsYou ? rgb(0xFF5F5F, 0.12) : [NSColor colorWithWhite:1 alpha:0.035]).CGColor;
-}
-
-- (void)mouseDown:(NSEvent *)event {}
-- (void)mouseUp:(NSEvent *)event { if (self.onClick) self.onClick(); }
-
-@end
-
 @interface App : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
 @property Critter *stripCritter;
-@property Panel *bar, *card;
-@property NSStackView *list, *rowsStack, *others;
-@property NSTextField *summary, *footnote;
+@property Panel *bar;
+@property NSStackView *list, *rowsStack, *meters;
+@property NSTextField *footnote;
 @property LimitMeter *fiveHour, *sevenDay;
-@property NSStackView *meters;
 @property MenuBarView *menuView;
-@property SessionDots *pageDots;
-@property NSStackView *pager;
+@property StageView *stage;
+@property MusicCard *musicCard;
+@property NSImage *artwork;
+@property NSString *artworkFor;
 @property NSMutableDictionary<NSString *, SessionRow *> *rows;
 @property NSTouchBar *modal;
 @property NSStatusItem *statusItem;
@@ -1434,10 +1559,10 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
 
 @implementation App
 
-- (NSArray<Panel *> *)panels { return @[self.bar, self.card]; }
+- (NSArray<Panel *> *)panels { return @[self.bar]; }
 
 - (NSArray<Critter *> *)critters {
-    NSMutableArray *all = [NSMutableArray arrayWithObjects:self.stripCritter, self.bar.critter, self.card.critter, nil];
+    NSMutableArray *all = [NSMutableArray arrayWithObjects:self.stripCritter, self.bar.critter, nil];
     if (self.menuView) [all addObject:self.menuView.critter];
     return all;
 }
@@ -1446,8 +1571,7 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
     self.handledEvents = [NSMutableSet new];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"keepAwake": @YES}];
     [self listenForMusic];
-    self.bar = [[Panel alloc] initAsCard:NO target:self];
-    self.card = [[Panel alloc] initAsCard:YES target:self];
+    self.bar = [[Panel alloc] initWithTarget:self];
     [self setUpTouchBar];
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"hideMenuBar"]) [self setUpMenuBar];
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) { [self frame]; }];
@@ -1496,7 +1620,7 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
         }];
 }
 
-/** The menu bar item and its popover: the focused session as a hero card, stat tiles, then every other session. */
+/** The menu bar item and its popover: the pixel stage, every session as an inbox row, music, and usage limits. */
 - (void)setUpMenuBar {
     self.rows = [NSMutableDictionary new];
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
@@ -1511,64 +1635,40 @@ static NSDictionary *describeSession(NSDictionary *s, NSString *idleLine) {
         [self.menuView.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
         [self.menuView.heightAnchor constraintEqualToConstant:22]]];
 
-    NSButton *(^arrow)(NSString *, SEL) = ^(NSString *symbol, SEL action) {
-        NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] target:self action:action];
-        b.bordered = NO;
-        b.contentTintColor = dimText();
-        return b;
-    };
-    self.pageDots = [SessionDots new];
-    self.pageDots.size = 7;
-    self.summary = label(systemFont(11, NSFontWeightMedium), dimText());
-    self.pager = [NSStackView stackViewWithViews:@[arrow(@"chevron.left", @selector(previousSession)), self.pageDots,
-                                                  arrow(@"chevron.right", @selector(cycleSession))]];
-    self.pager.spacing = 8;
-    NSStackView *header = [NSStackView stackViewWithViews:@[self.pager, [NSView new], self.summary]];
-    header.spacing = 8;
-    NSBox *rule = [NSBox new];
-    rule.boxType = NSBoxSeparator;
-    NSTextField *othersCaption = label(systemFont(9, NSFontWeightSemibold), dimText());
-    othersCaption.stringValue = @"OTHER SESSIONS";
+    self.stage = [StageView new];
     self.rowsStack = [NSStackView stackViewWithViews:@[]];
     self.rowsStack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    self.rowsStack.spacing = 4;
-    self.others = [NSStackView stackViewWithViews:@[rule, othersCaption, self.rowsStack]];
-    self.others.orientation = NSUserInterfaceLayoutOrientationVertical;
-    self.others.alignment = NSLayoutAttributeLeading;
-    self.others.spacing = 8;
+    self.rowsStack.spacing = 2;
+    self.musicCard = [[MusicCard alloc] initWithTarget:self];
     self.fiveHour = [[LimitMeter alloc] initWithCaption:@"5H"];
     self.sevenDay = [[LimitMeter alloc] initWithCaption:@"7D"];
     self.meters = [NSStackView stackViewWithViews:@[self.fiveHour, self.sevenDay]];
     self.meters.distribution = NSStackViewDistributionFillEqually;
     self.meters.spacing = 16;
-    self.footnote = label(systemFont(11, NSFontWeightRegular), dimText());
-    NSBox *footRule = [NSBox new];
-    footRule.boxType = NSBoxSeparator;
-    NSStackView *footer = [NSStackView stackViewWithViews:@[footRule, self.meters, self.footnote]];
-    footer.orientation = NSUserInterfaceLayoutOrientationVertical;
-    footer.alignment = NSLayoutAttributeLeading;
-    footer.spacing = 10;
-    self.list = [NSStackView stackViewWithViews:@[header, self.card.root, self.others, footer]];
+    self.footnote = label(systemFont(11, NSFontWeightRegular), popDim());
+    NSBox *rule = [NSBox new];
+    rule.boxType = NSBoxSeparator;
+    self.list = [NSStackView stackViewWithViews:@[self.stage, self.rowsStack, self.musicCard, rule, self.meters, self.footnote]];
     self.list.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.list.alignment = NSLayoutAttributeLeading;
-    self.list.spacing = 14;
-    self.list.edgeInsets = NSEdgeInsetsMake(14, 16, 14, 16);
-    [self.list.widthAnchor constraintEqualToConstant:456].active = YES;
-    for (NSView *v in @[header, self.others, footer]) [v.widthAnchor constraintEqualToAnchor:self.list.widthAnchor constant:-32].active = YES;
-    for (NSView *v in @[footRule, self.meters]) [v.widthAnchor constraintEqualToAnchor:footer.widthAnchor].active = YES;
-    for (NSView *v in @[rule, self.rowsStack]) [v.widthAnchor constraintEqualToAnchor:self.others.widthAnchor].active = YES;
+    self.list.spacing = 10;
+    [self.list setCustomSpacing:14 afterView:self.stage];
+    self.list.edgeInsets = NSEdgeInsetsMake(12, 12, 14, 12);
+    [self.list.widthAnchor constraintEqualToConstant:420].active = YES;
+    for (NSView *v in @[self.stage, self.rowsStack, self.musicCard, rule, self.meters])
+        [v.widthAnchor constraintEqualToAnchor:self.list.widthAnchor constant:-24].active = YES;
 
     NSViewController *controller = [NSViewController new];
     controller.view = self.list;
     self.popover = [NSPopover new];
     self.popover.contentViewController = controller;
     self.popover.behavior = NSPopoverBehaviorTransient;
-    self.popover.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
 }
 
 - (void)togglePopover {
     if (self.popover.shown) { [self.popover performClose:nil]; return; }
     [NSApp activateIgnoringOtherApps:YES];
+    self.popover.appearance = NSApp.effectiveAppearance;
     [self refresh];
     [self.popover showRelativeToRect:self.statusItem.button.bounds ofView:self.statusItem.button preferredEdge:NSRectEdgeMinY];
 }
@@ -1606,13 +1706,13 @@ static NSInteger urgency(NSDictionary *s) {
     IOPMAssertionDeclareUserActivity(CFSTR("Claude Code is working"), kIOPMUserActiveLocal, &assertion);
 }
 
-/** One dot per session, in a stable order so they don't shuffle as sessions take turns being busy. */
-- (NSArray<NSDictionary *> *)sessionDots {
-    NSArray *bySid = [self.sessions sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"sid"] compare:b[@"sid"]]; }];
-    NSMutableArray *dots = [NSMutableArray new];
-    for (NSDictionary *s in bySid)
-        [dots addObject:@{@"hue": sessionHue(s[@"sid"]), @"mood": describeSession(s, @"")[@"mood"], @"focused": @([s[@"sid"] isEqual:self.chosen[@"sid"]])}];
-    return dots;
+/** Sessions in a stable order, so critters on the stage and in the menu bar don't shuffle as they take turns. */
+- (NSArray<NSDictionary *> *)stableSessions {
+    return [self.sessions sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"sid"] compare:b[@"sid"]]; }];
+}
+
+- (NSString *)nameOf:(NSDictionary *)s stats:(NSDictionary *)j {
+    return j[@"session_name"] ?: [s[@"cwd"] lastPathComponent] ?: @"Claude";
 }
 
 /** Updates what the menu bar shows, and the popover when it is open. */
@@ -1625,20 +1725,29 @@ static NSInteger urgency(NSDictionary *s) {
         working += u == 1;
     }
     MenuBarView *m = self.menuView;
-    NSDate *turn = self.turnStart;
+    NSArray<NSDictionary *> *stable = [self stableSessions];
+    NSMutableArray *team = [NSMutableArray new];
+    if (stable.count > 1)
+        for (NSDictionary *s in [stable subarrayWithRange:NSMakeRange(0, MIN(stable.count, 6))]) {
+            NSDictionary *d = describeSession(s, @"");
+            [team addObject:@{@"hue": sessionHue(s[@"sid"]), @"mood": d[@"mood"], @"prop": d[@"prop"] ?: NSNull.null}];
+        }
+    [m showTeam:team];
+    for (Critter *c in m.team.arrangedSubviews) if ((id)c.prop == NSNull.null) c.prop = nil;
+
     NSString *title = @"", *time = @"";
     NSColor *pill = nil, *ink = NSColor.labelColor;
     if (waiting) {
         title = waiting > 1 ? [NSString stringWithFormat:@"%lu need you", waiting] : @"Needs you";
         pill = rgb(0xE5484D, 1);
         ink = NSColor.whiteColor;
-    } else if (self.mood == MoodThinking) {
+    } else if (!team.count && self.mood == MoodThinking) {
         title = self.bar.title.stringValue;
-        if (turn) time = clockTime(-turn.timeIntervalSinceNow);
-    } else if (self.mood == MoodDone) {
+        if (self.turnStart) time = clockTime(-self.turnStart.timeIntervalSinceNow);
+    } else if (!team.count && self.mood == MoodDone) {
         title = @"Done!";
         pill = rgb(0xFFD75F, 0.28);
-    } else if (self.nowPlaying) {
+    } else if (!team.count && self.nowPlaying) {
         NSString *song = self.nowPlaying[@"title"];
         title = [@"♪ " stringByAppendingString:song.length > 24 ? [[song substringToIndex:23] stringByAppendingString:@"…"] : song];
         ink = NSColor.secondaryLabelColor;
@@ -1647,53 +1756,47 @@ static NSInteger urgency(NSDictionary *s) {
     m.title.stringValue = title;
     m.title.textColor = ink;
     m.time.stringValue = time;
-    m.time.textColor = pill && waiting ? [NSColor colorWithWhite:1 alpha:0.8] : NSColor.secondaryLabelColor;
     m.time.hidden = !time.length;
     m.text.hidden = !title.length;
     m.pill = pill;
-    m.dots.dots = self.sessions.count > 1 ? [self sessionDots] : @[];
-    m.dots.hidden = self.sessions.count < 2;
-    [m.dots invalidateIntrinsicContentSize];
+    m.needsDisplay = YES;
     [m layoutSubtreeIfNeeded];
     CGFloat width = ceil(m.fittingSize.width);
     if (fabs(self.statusItem.length - width) > 0.5) self.statusItem.length = width;
     if (!self.popover.shown) return;
 
     NSMutableArray<NSString *> *parts = [NSMutableArray new];
-    if (waiting) [parts addObject:[NSString stringWithFormat:@"%lu need%@ you", waiting, waiting == 1 ? @"s" : @""]];
+    if (waiting) [parts addObject:[NSString stringWithFormat:@"%lu waiting", waiting]];
     if (working) [parts addObject:[NSString stringWithFormat:@"%lu working", working]];
-    [parts addObject:[NSString stringWithFormat:@"%lu open", self.sessions.count]];
-    self.summary.stringValue = [parts componentsJoinedByString:@" · "];
-    self.pageDots.dots = [self sessionDots];
-    self.pager.hidden = self.sessions.count < 2;
-    [self.pageDots invalidateIntrinsicContentSize];
+    if (!parts.count) [parts addObject:[NSString stringWithFormat:@"%lu open", self.sessions.count]];
+    self.stage.caption.stringValue = [parts componentsJoinedByString:@" · "];
+    [self showStage:stable];
 
     NSArray<NSDictionary *> *ordered = [self.sessions sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         NSInteger ua = urgency(a), ub = urgency(b);
         return ua != ub ? (ua < ub ? NSOrderedAscending : NSOrderedDescending) : [b[@"t"] compare:a[@"t"]];
     }];
     NSMutableArray<NSView *> *views = [NSMutableArray new];
-    NSDictionary *anyStats = self.chosenStats[@"rate_limits"] ? self.chosenStats : nil;
+    NSDictionary *anyStats = nil;
     for (NSDictionary *s in ordered) {
-        if ([s[@"sid"] isEqual:self.chosen[@"sid"]]) continue;
         SessionRow *row = self.rows[s[@"sid"]];
         if (!row) {
             row = [[SessionRow alloc] initWithSid:s[@"sid"] target:self];
             __weak App *weakSelf = self;
             NSString *sid = s[@"sid"];
-            row.onClick = ^{ [weakSelf focusSid:sid]; };
+            row.onClick = ^{ [weakSelf jumpToSid:sid]; };
             self.rows[s[@"sid"]] = row;
         }
-        NSDictionary *stats = readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", s[@"sid"]]);
+        NSDictionary *stats = [self statsFor:s[@"sid"]];
         if (!anyStats && stats[@"rate_limits"]) anyStats = stats;
         [row showSession:s stats:stats];
+        row.critter.hat = self.stripCritter.hat;
         [views addObject:row];
     }
     for (NSString *sid in self.rows.allKeys)
         if (![[ordered valueForKey:@"sid"] containsObject:sid]) [self.rows removeObjectForKey:sid];
     [self.rowsStack setViews:views inGravity:NSStackViewGravityTop];
     for (NSView *v in views) [v.widthAnchor constraintEqualToAnchor:self.rowsStack.widthAnchor].active = YES;
-    self.others.hidden = !views.count;
     [self.fiveHour showLimit:[anyStats valueForKeyPath:@"rate_limits.five_hour"]];
     [self.sevenDay showLimit:[anyStats valueForKeyPath:@"rate_limits.seven_day"]];
     BOOL hasLimits = !self.fiveHour.hidden || !self.sevenDay.hidden;
@@ -1704,25 +1807,67 @@ static NSInteger urgency(NSDictionary *s) {
     [self fitPopover];
 }
 
+- (NSDictionary *)statsFor:(NSString *)sid {
+    return [sid isEqual:self.chosen[@"sid"]] ? self.chosenStats : readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", sid]);
+}
+
+/** Puts every session on the stage; the one waiting on you steps forward with its question in a bubble. */
+- (void)showStage:(NSArray<NSDictionary *> *)stable {
+    StageView *stage = self.stage;
+    NSArray<NSDictionary *> *shown = [stable subarrayWithRange:NSMakeRange(0, MIN(stable.count, 7))];
+    NSString *front = nil;
+    for (NSDictionary *s in shown) if (urgency(s) == 0) { front = s[@"sid"]; break; }
+    for (NSDictionary *s in shown) {
+        Actor *a = stage.actors[s[@"sid"]];
+        if (!a) {
+            a = [Actor new];
+            a.critter.hue = sessionHue(s[@"sid"]);
+            __weak App *weakSelf = self;
+            NSString *sid = s[@"sid"];
+            a.onClick = ^{ [weakSelf jumpToSid:sid]; };
+            stage.actors[s[@"sid"]] = a;
+            [stage addSubview:a];
+        }
+        NSDictionary *d = describeSession(s, @"");
+        a.critter.mood = [d[@"mood"] integerValue];
+        a.critter.prop = d[@"prop"];
+        a.critter.hat = self.stripCritter.hat;
+        a.critter.grooving = self.nowPlaying != nil;
+        double idle = NSDate.date.timeIntervalSince1970 - [s[@"t"] doubleValue];
+        a.critter.sleepy = a.critter.mood == MoodReady && idle > 600;
+        NSString *name = [[self nameOf:s stats:[self statsFor:s[@"sid"]]] lowercaseString];
+        a.name.stringValue = name.length > 14 ? [[name substringToIndex:13] stringByAppendingString:@"…"] : name;
+        NSDictionary *ask = s[@"ask"];
+        NSString *question = [ask[@"summary"] length] ? ask[@"summary"] : @"";
+        a.bubble.stringValue = question.length > 18 ? [[question substringToIndex:17] stringByAppendingString:@"…?"] :
+                               question.length ? [question stringByAppendingString:@"?"] : @"?";
+        a.bubble.hidden = ![s[@"sid"] isEqual:front];
+    }
+    NSArray *keep = [shown valueForKey:@"sid"];
+    for (NSString *sid in stage.actors.allKeys)
+        if (![keep containsObject:sid]) { [stage.actors[sid] removeFromSuperview]; [stage.actors removeObjectForKey:sid]; }
+    stage.order = keep;
+    stage.front = front;
+    stage.needsLayout = YES;
+}
+
 - (NSDictionary *)sessionWithSid:(NSString *)sid {
     for (NSDictionary *s in self.sessions) if ([s[@"sid"] isEqual:sid]) return s;
     return nil;
 }
 
-/** Brings a session into the hero card, sliding it in from the right. */
-- (void)focusSid:(NSString *)sid {
-    self.manualSid = sid;
-    self.swipeDirection = 1;
-    [self refresh];
-}
-
-- (void)previousSession { [self stepSession:-1]; }
-
-- (void)jumpFromRow:(NSButton *)sender {
-    NSDictionary *s = [self sessionWithSid:sender.identifier];
+- (void)jumpToSid:(NSString *)sid {
+    NSDictionary *s = [self sessionWithSid:sid];
     if (!s) return;
     [self.popover performClose:nil];
-    [self jumpToSession:s stats:readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", sender.identifier])];
+    [self jumpToSession:s stats:[self statsFor:sid]];
+}
+
+- (void)denyFromRow:(NSButton *)sender { [self answer:@"deny" forSession:[self sessionWithSid:sender.identifier]]; }
+- (void)allowFromRow:(NSString *)sid { [self answer:@"allow" forSession:[self sessionWithSid:sid]]; }
+- (void)skipFromRow:(NSButton *)sender {
+    [self answer:@"skip" forSession:[self sessionWithSid:sender.identifier]];
+    [self jumpToSid:sender.identifier];
 }
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar *)bar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
@@ -1740,27 +1885,23 @@ static NSInteger urgency(NSDictionary *s) {
     for (Panel *p in self.panels) {
         [p.confetti stepTo:now];
         [p.allow stepTo:now];
-        if (!p.mediaStrip.hidden) {
-            p.equalizer.t = now;
-            p.equalizer.needsDisplay = YES;
-        }
-        if (!p.musicChip.hidden) {
-            p.musicChip.equalizer.t = now;
-            p.musicChip.equalizer.needsDisplay = YES;
-        }
     }
     if (self.menuView) {
-        self.menuView.dots.t = now;
-        self.menuView.dots.needsDisplay = YES;
+        for (Critter *c in self.menuView.team.arrangedSubviews) {
+            c.t = now;
+            c.needsDisplay = YES;
+        }
         if (self.menuView.pill) self.menuView.needsDisplay = YES;
     }
     if (self.popover.shown) {
-        self.pageDots.t = now;
-        self.pageDots.needsDisplay = YES;
-        for (SessionRow *row in self.rows.allValues) {
-            row.critter.t = now;
-            row.critter.needsDisplay = YES;
+        NSMutableArray<Critter *> *popCritters = [NSMutableArray new];
+        for (SessionRow *row in self.rows.allValues) [popCritters addObject:row.critter];
+        for (Actor *a in self.stage.actors.allValues) [popCritters addObject:a.critter];
+        for (Critter *c in popCritters) {
+            c.t = now;
+            c.needsDisplay = YES;
         }
+        for (SessionRow *row in self.rows.allValues) [row.allow stepTo:now];
     }
     [self rollNumbers];
 }
@@ -1796,8 +1937,7 @@ static NSInteger urgency(NSDictionary *s) {
     NSUInteger manual = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return [s[@"sid"] isEqual:self.manualSid]; }];
     if (manual == NSNotFound) self.manualSid = nil;
     NSUInteger waiting = [live indexOfObjectPassingTest:^BOOL(NSDictionary *s, NSUInteger i, BOOL *stop) { return s[@"ask"] || [s[@"e"] isEqual:@"Notification"]; }];
-    BOOL pickedInPopover = manual != NSNotFound && self.popover.shown;
-    NSUInteger pick = pickedInPopover ? manual : waiting != NSNotFound ? waiting : manual != NSNotFound ? manual : 0;
+    NSUInteger pick = waiting != NSNotFound ? waiting : manual != NSNotFound ? manual : 0;
     NSDictionary *chosen = live.count ? live[pick] : @{};
     NSDictionary *stats = chosen[@"sid"] ? readJSON([sessionDir() stringByAppendingFormat:@"/%@.status.json", chosen[@"sid"]]) : @{};
     self.chosen = chosen;
@@ -1858,12 +1998,10 @@ static NSInteger urgency(NSDictionary *s) {
         if (subChanged && !sessionChanged) slideIn(p.subtitle, 0, -7);
         p.askControls.hidden = !ask;
         p.allow.hidden = ![ask[@"allowable"] boolValue];
-        if (!p.card) {
-            p.stats.hidden = ask || self.expandedLine || mediaShowing;
-            p.info.hidden = mediaShowing;
-            p.mediaStrip.hidden = !mediaShowing;
-            p.musicChip.hidden = !self.player || mediaShowing || ask;
-        }
+        p.stats.hidden = ask || self.expandedLine || mediaShowing;
+        p.info.hidden = mediaShowing;
+        p.mediaStrip.hidden = !mediaShowing;
+        p.musicChip.hidden = !self.player || mediaShowing || ask;
     }
     self.activityText = sub;
     self.ask = ask;
@@ -1911,9 +2049,6 @@ static NSInteger urgency(NSDictionary *s) {
     }
     [self showContext];
 
-    NSNumber *fiveH = [j valueForKeyPath:@"rate_limits.five_hour.used_percentage"];
-    NSAttributedString *limit = fiveH ? tinted([NSString stringWithFormat:@"%@%%", fiveH], ramp(fiveH.doubleValue)) : nil;
-    NSString *reset = countdown([[j valueForKeyPath:@"rate_limits.five_hour.resets_at"] doubleValue]);
     double expires = [[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue];
     double left = expires - NSDate.date.timeIntervalSince1970;
     NSColor *cacheColor = left <= 0 ? rgb(0x8A8A8A, 1) : left < 300 ? ramp(95) : left < 900 ? ramp(80) : ramp(0);
@@ -1926,32 +2061,27 @@ static NSInteger urgency(NSDictionary *s) {
     }
 
     NSMutableArray<NSArray *> *roll = [NSMutableArray new];
-    BOOL limitMatters = fiveH.doubleValue >= 50;
-    if (limit && limitMatters) [roll addObject:@[@"5H LIMIT", limit]];
-    if (reset && limitMatters) [roll addObject:@[@"5H RESETS IN", tinted(reset, rgb(0xC8C8C8, 1))]];
+    for (NSArray<NSString *> *w in @[@[@"five_hour", @"5H"], @[@"seven_day", @"7D"]]) {
+        NSDictionary *window = [j valueForKeyPath:[@"rate_limits." stringByAppendingString:w[0]]];
+        NSNumber *used = window[@"used_percentage"];
+        if (!used) continue;
+        double resets = [window[@"resets_at"] doubleValue], until = resets - NSDate.date.timeIntervalSince1970;
+        NSString *when = until <= 0 ? nil : until < 86400 ? countdown(resets)
+                                                          : [NSString stringWithFormat:@"%.0fd %.0fh", floor(until / 86400), fmod(floor(until / 3600), 24)];
+        NSString *caption = when ? [NSString stringWithFormat:@"%@ · RESETS %@", w[1], when.uppercaseString] : [w[1] stringByAppendingString:@" LIMIT"];
+        [roll addObject:@[caption, tinted([NSString stringWithFormat:@"%@%%", used], ramp(used.doubleValue))]];
+    }
     if (cache && left < 900) [roll addObject:@[@"CACHE", cache]];
     if (lines) [roll addObject:@[@"LINES", lines]];
     if ([j valueForKeyPath:@"cost.total_cost_usd"]) [roll addObject:@[@"COST", NSNull.null]];
     self.rollItems = roll;
 
-    NSAttributedString *dash = tinted(@"–", dimText());
-    Panel *c = self.card;
-    c.tileModel.caption.stringValue = effort ? [@"MODEL · " stringByAppendingString:effort.uppercaseString] : @"MODEL";
-    c.tileModel.value.attributedStringValue = tinted([j valueForKeyPath:@"model.display_name"] ?: @"–", rgb(0x87BFFF, 1));
-    c.tileContext.bar.fraction = contextPct / 100;
-    c.tileContext.bar.color = ramp(contextPct);
-    c.tileContext.bar.needsDisplay = YES;
-    c.tileLines.value.attributedStringValue = lines ?: dash;
-    c.tileCache.value.attributedStringValue = cache ?: dash;
-    double minutes = [[j valueForKeyPath:@"cost.total_duration_ms"] doubleValue] / 60000;
-    c.tileLimit.value.attributedStringValue = minutes > 0 ? tinted(ago(minutes * 60), cream(1)) : dash;
     [self showRollItem];
 }
 
 - (void)showContext {
     NSString *text = self.windowTokens ? [NSString stringWithFormat:@"%@/%@", tokens(self.shownTokens), tokens(self.windowTokens)] : @"–";
     for (Panel *p in self.panels) p.context.stringValue = text;
-    self.card.tileContext.value.attributedStringValue = tinted(text, self.card.tileContext.bar.color ?: NSColor.whiteColor);
 }
 
 - (void)showRollItem {
@@ -1962,8 +2092,6 @@ static NSInteger urgency(NSDictionary *s) {
         p.rollCaption.stringValue = item[0];
         p.rollValue.attributedStringValue = value;
     }
-    self.card.tileCost.value.attributedStringValue = [self.chosenStats valueForKeyPath:@"cost.total_cost_usd"]
-        ? tinted([NSString stringWithFormat:@"$%.2f", self.shownCost], rgb(0xF6C177, 1)) : tinted(@"–", dimText());
 }
 
 /** Ticks the rotating stat to the next one, rising into place like a ticker. */
@@ -2030,8 +2158,8 @@ static NSInteger urgency(NSDictionary *s) {
 - (void)showSubtitle:(NSString *)text {
     BOOL wraps = text.length > 40;
     for (Panel *p in self.panels) {
-        p.subtitle.font = numberFont(p.card ? 13 : wraps ? 10 : 12, NSFontWeightMedium);
-        p.subtitle.maximumNumberOfLines = p.card ? 3 : wraps ? 2 : 1;
+        p.subtitle.font = numberFont(wraps ? 10 : 12, NSFontWeightMedium);
+        p.subtitle.maximumNumberOfLines = wraps ? 2 : 1;
         p.subtitle.preferredMaxLayoutWidth = [p subtitleWidth:self.expandedLine != nil];
         p.subtitle.stringValue = text;
     }
@@ -2142,7 +2270,57 @@ static BOOL playerRunning(NSString *app) {
     if (duration) [self controlPlayer:[NSString stringWithFormat:@"set player position to %.1f", fraction.doubleValue * duration]];
 }
 
-/** Shows the ♪ button and media strip on each panel, re-reading the player every few seconds while controls are visible. */
+/** The song as one line: the title in the given colour, then the artist in soft coral. */
+static NSAttributedString *songTitle(NSDictionary *song, NSFont *font, NSColor *ink, NSColor *artistInk) {
+    NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:song[@"title"] ?: @""
+        attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: ink}];
+    if ([song[@"artist"] length])
+        [line appendAttributedString:[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:song[@"artist"]]
+            attributes:@{NSFontAttributeName: systemFont(font.pointSize, NSFontWeightMedium), NSForegroundColorAttributeName: artistInk}]];
+    return line;
+}
+
+/** Shrinks a cover to 16x16 so it can be drawn as chunky pixel art. */
+static NSImage *pixelate(NSImage *cover) {
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:16 pixelsHigh:16 bitsPerSample:8
+        samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+    [cover drawInRect:NSMakeRect(0, 0, 16, 16) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
+    [NSGraphicsContext restoreGraphicsState];
+    NSImage *small = [[NSImage alloc] initWithSize:NSMakeSize(16, 16)];
+    [small addRepresentation:rep];
+    return small;
+}
+
+/** Fetches the playing track's cover once per track: Spotify gives a URL, Apple Music hands over the image itself. */
+- (void)fetchArtwork {
+    NSDictionary *song = self.player;
+    NSString *key = [NSString stringWithFormat:@"%@\t%@", song[@"title"], song[@"artist"]];
+    if (!song || [key isEqual:self.artworkFor]) return;
+    self.artworkFor = key;
+    self.artwork = nil;
+    if ([song[@"app"] isEqual:@"Spotify"]) {
+        NSURL *url = [NSURL URLWithString:[self tellPlayer:@"Spotify" command:@"artwork url of current track"] ?: @""];
+        if (!url.scheme) return;
+        [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSImage *cover = data ? [[NSImage alloc] initWithData:data] : nil;
+            if (!cover) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([key isEqual:self.artworkFor]) self.artwork = pixelate(cover);
+            });
+        }] resume];
+    } else if (playerRunning(@"Music")) {
+        NSDictionary *err = nil;
+        NSAppleEventDescriptor *result = [[[NSAppleScript alloc] initWithSource:@"tell application \"Music\" to get data of artwork 1 of current track"]
+                                          executeAndReturnError:&err];
+        NSImage *cover = result.data.length ? [[NSImage alloc] initWithData:result.data] : nil;
+        if (cover) self.artwork = pixelate(cover);
+    }
+}
+
+/** Shows the chip, Touch Bar strip and menu music card, re-reading the player every few seconds while controls are visible. */
 - (void)showMedia {
     NSDictionary *song = self.player;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -2153,25 +2331,37 @@ static BOOL playerRunning(NSString *app) {
         [self askPlayer:song[@"app"]];
         song = self.player;
     }
+    if (song) [self fetchArtwork];
     double duration = [song[@"duration"] doubleValue], position = [self songPosition];
-    NSImage *playIcon = [NSImage imageWithSystemSymbolName:[song[@"playing"] boolValue] ? @"pause.fill" : @"play.fill" accessibilityDescription:@"Play or pause"];
-    self.bar.musicChip.title.stringValue = song[@"title"] ?: @"";
-    self.bar.musicChip.equalizer.playing = [song[@"playing"] boolValue];
-    self.card.mediaStrip.hidden = !song;
-    for (Panel *p in self.panels) {
-        if (p.mediaStrip.hidden) continue;
-        NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:song[@"title"] ?: @""
-            attributes:@{NSFontAttributeName: p.song.font, NSForegroundColorAttributeName: NSColor.whiteColor}];
-        if ([song[@"artist"] length])
-            [line appendAttributedString:[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:song[@"artist"]]
-                attributes:@{NSFontAttributeName: systemFont(p.song.font.pointSize, NSFontWeightMedium), NSForegroundColorAttributeName: rgb(0xF0A58A, 1)}]];
-        p.song.attributedStringValue = line;
+    BOOL playing = [song[@"playing"] boolValue];
+    NSImage *playIcon = [NSImage imageWithSystemSymbolName:playing ? @"pause.fill" : @"play.fill" accessibilityDescription:@"Play or pause"];
+    NSString *times = duration ? [NSString stringWithFormat:@"%@ / %@", clockTime(position), clockTime(duration)] : clockTime(position);
+    CGFloat fraction = duration ? position / duration : 0;
+
+    Panel *p = self.bar;
+    p.musicChip.art.image = self.artwork;
+    p.musicChip.art.needsDisplay = YES;
+    p.musicChip.playing = playing;
+    if (!p.mediaStrip.hidden) {
+        p.song.attributedStringValue = songTitle(song, p.song.font, NSColor.whiteColor, rgb(0xF0A58A, 1));
+        p.art.image = self.artwork;
+        p.art.needsDisplay = YES;
         p.playPause.image = playIcon;
-        p.equalizer.playing = [song[@"playing"] boolValue];
-        if (!p.seek.dragging) p.seek.fraction = duration ? position / duration : 0;
+        if (!p.seek.dragging) p.seek.fraction = fraction;
         p.seek.needsDisplay = YES;
-        p.songTime.stringValue = duration ? [NSString stringWithFormat:@"%@ / %@", clockTime(position), clockTime(duration)] : clockTime(position);
+        p.songTime.stringValue = times;
     }
+
+    MusicCard *card = self.musicCard;
+    card.hidden = !song;
+    if (!song || !self.popover.shown) return;
+    card.song.attributedStringValue = songTitle(song, card.song.font, popInk(), popCoralInk());
+    card.art.image = self.artwork;
+    card.art.needsDisplay = YES;
+    card.playPause.image = playIcon;
+    if (!card.seek.dragging) card.seek.fraction = fraction;
+    card.seek.needsDisplay = YES;
+    card.time.stringValue = times;
 }
 
 /** "♪ Title · Artist" for whatever is playing, or nil. */
