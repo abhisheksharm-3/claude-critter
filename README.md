@@ -70,7 +70,7 @@ It sweats when context passes 80%, panics near the 5-hour limit, dozes off with 
 
 ![The rotating stats slot](docs/rolling.gif)
 
-Model and context are always there. One more slot ticks through your 5-hour and 7-day limits with their reset times, the prompt cache once it has under 15 minutes left, lines changed once there are any, and cost. Numbers count up to new values, use fixed-width digits so nothing jitters, and are colored by how much they matter.
+Model and context are always there. One more fixed-width slot ticks through your 5-hour and 7-day limits with their reset times ("5H · 4H 8M"), the prompt cache once it has under 15 minutes left, lines changed once there are any, and cost. Numbers count up to new values, use fixed-width digits so nothing jitters, and are colored by how much they matter.
 
 ### A party for long runs
 

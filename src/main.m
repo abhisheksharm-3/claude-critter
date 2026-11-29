@@ -1381,7 +1381,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.context = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
     self.rollCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
     self.rollValue = label(numberFont(12 * k, NSFontWeightBold), NSColor.whiteColor);
-    [self.rollValue.widthAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
+    [self.rollCaption.widthAnchor constraintEqualToConstant:76].active = YES;
+    [self.rollValue.widthAnchor constraintEqualToConstant:76].active = YES;
     [self.thread.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
     self.bar = [Bar new];
 
@@ -2069,7 +2070,7 @@ static NSInteger urgency(NSDictionary *s) {
         double resets = [window[@"resets_at"] doubleValue], until = resets - NSDate.date.timeIntervalSince1970;
         NSString *when = until <= 0 ? nil : until < 86400 ? countdown(resets)
                                                           : [NSString stringWithFormat:@"%.0fd %.0fh", floor(until / 86400), fmod(floor(until / 3600), 24)];
-        NSString *caption = when ? [NSString stringWithFormat:@"%@ · RESETS %@", w[1], when.uppercaseString] : [w[1] stringByAppendingString:@" LIMIT"];
+        NSString *caption = when ? [NSString stringWithFormat:@"%@ · %@", w[1], when.uppercaseString] : [w[1] stringByAppendingString:@" LIMIT"];
         [roll addObject:@[caption, tinted([NSString stringWithFormat:@"%@%%", used], ramp(used.doubleValue))]];
     }
     if (cache && left < 900) [roll addObject:@[@"CACHE", cache]];
