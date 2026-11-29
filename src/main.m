@@ -922,9 +922,95 @@ static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
 }
 @end
 
+/**
+ * The three most vivid colours in a cover, for the ambient glow: near-black and near-white pixels are skipped unless the
+ * cover has nothing else, and each pick differs in hue from the last. Falls back to Claude coral without a cover.
+ */
+static NSArray<NSColor *> *coverPalette(NSImage *cover) {
+    if (!cover) return @[coral(1), cream(1)];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:8 pixelsHigh:8 bitsPerSample:8
+        samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [cover drawInRect:NSMakeRect(0, 0, 8, 8) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
+    [NSGraphicsContext restoreGraphicsState];
+    NSMutableArray<NSColor *> *pixels = [NSMutableArray new];
+    for (NSInteger y = 0; y < 8; y++)
+        for (NSInteger x = 0; x < 8; x++) [pixels addObject:[[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace]];
+    NSArray<NSColor *> *vivid = [pixels filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSColor *c, NSDictionary *b) {
+        return c.brightnessComponent > 0.18 && !(c.saturationComponent < 0.12 && c.brightnessComponent > 0.9);
+    }]];
+    NSArray<NSColor *> *pool = [(vivid.count ? vivid : pixels) sortedArrayUsingComparator:^NSComparisonResult(NSColor *a, NSColor *b) {
+        CGFloat sa = a.saturationComponent * a.brightnessComponent, sb = b.saturationComponent * b.brightnessComponent;
+        return sa > sb ? NSOrderedAscending : sa < sb ? NSOrderedDescending : NSOrderedSame;
+    }];
+    NSMutableArray<NSColor *> *picks = [NSMutableArray new];
+    for (NSColor *c in pool) {
+        BOOL distinct = YES;
+        for (NSColor *p in picks) {
+            CGFloat dh = fabs(c.hueComponent - p.hueComponent);
+            distinct = distinct && MIN(dh, 1 - dh) > 0.07;
+        }
+        if (distinct) [picks addObject:c];
+        if (picks.count == 3) break;
+    }
+    if (!picks.count) [picks addObject:pool.firstObject ?: coral(1)];
+    while (picks.count < 3) [picks addObject:[picks.lastObject blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor]];
+    return picks;
+}
+
+/** Slow drifting clouds of colour taken from the album cover, painted behind the music controls. */
+@interface Glow : NSView
+@property NSArray<NSColor *> *colors;
+@property NSTimeInterval t;
+@property CGFloat radius, strength;
+@end
+
+@implementation Glow
+
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds;
+    NSArray<NSColor *> *colors = self.colors ?: @[coral(1)];
+    BOOL dark = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+    CGFloat strength = (self.strength ?: 1) * (dark ? 0.55 : 0.35);
+    NSTimeInterval t = reduceMotion() ? 0 : self.t;
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:b xRadius:self.radius yRadius:self.radius];
+    [NSGraphicsContext saveGraphicsState];
+    [shape addClip];
+    [[colors.firstObject colorWithAlphaComponent:strength * 0.35] setFill];
+    NSRectFill(b);
+    [colors enumerateObjectsUsingBlock:^(NSColor *c, NSUInteger i, BOOL *stop) {
+        CGFloat x = b.size.width * (0.5 + 0.38 * sin(t * (0.21 + i * 0.07) + i * 2.1));
+        CGFloat y = b.size.height * (0.5 + 0.45 * cos(t * (0.17 + i * 0.05) + i * 1.3));
+        CGFloat r = MAX(b.size.width, b.size.height) * (0.55 + 0.1 * sin(t * 0.3 + i));
+        NSGradient *cloud = [[NSGradient alloc] initWithColors:@[[c colorWithAlphaComponent:strength], [c colorWithAlphaComponent:0]]];
+        [cloud drawFromCenter:NSMakePoint(x, y) radius:0 toCenter:NSMakePoint(x, y) radius:r options:0];
+    }];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (void)viewDidChangeEffectiveAppearance { self.needsDisplay = YES; }
+
+@end
+
+/** Lays a glow behind everything else in a view, filling it. */
+static Glow *glowBehind(NSView *view, CGFloat radius) {
+    Glow *glow = [Glow new];
+    glow.radius = radius;
+    glow.translatesAutoresizingMaskIntoConstraints = NO;
+    [view addSubview:glow positioned:NSWindowBelow relativeTo:nil];
+    [NSLayoutConstraint activateConstraints:@[
+        [glow.leadingAnchor constraintEqualToAnchor:view.leadingAnchor], [glow.trailingAnchor constraintEqualToAnchor:view.trailingAnchor],
+        [glow.topAnchor constraintEqualToAnchor:view.topAnchor], [glow.bottomAnchor constraintEqualToAnchor:view.bottomAnchor]]];
+    return glow;
+}
+
 /** The Touch Bar's now-playing chip: just the album art, dimmed while paused. Tap to open the controls. */
 @interface MusicChip : NSView
 @property CoverArt *art;
+@property Glow *halo;
 @property (nonatomic) BOOL playing;
 @end
 
@@ -933,12 +1019,14 @@ static NSColor *popCoralInk(void) { return adaptive(0xB4553A, 0xF0A58A, 1); }
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.art = [CoverArt new];
-    self.art.side = 26;
+    self.art.side = 24;
     self.art.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:self.art];
+    self.halo = glowBehind(self, 8);
+    self.halo.strength = 1.4;
     [NSLayoutConstraint activateConstraints:@[
         [self.art.centerXAnchor constraintEqualToAnchor:self.centerXAnchor], [self.art.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [self.widthAnchor constraintEqualToConstant:30], [self.heightAnchor constraintEqualToConstant:30]]];
+        [self.widthAnchor constraintEqualToConstant:32], [self.heightAnchor constraintEqualToConstant:30]]];
     return self;
 }
 
@@ -1104,6 +1192,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property NSTextField *song, *time;
 @property NSButton *playPause;
 @property PixelSeek *seek;
+@property Glow *glow;
 @end
 
 @implementation MusicCard
@@ -1137,12 +1226,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     [NSLayoutConstraint activateConstraints:@[
         [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
         [row.topAnchor constraintEqualToAnchor:self.topAnchor], [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+    self.glow = glowBehind(self, 12);
     return self;
-}
-
-- (void)drawRect:(NSRect)dirty {
-    [coral(0.13) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12] fill];
 }
 
 @end
@@ -1344,6 +1429,7 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property NSButton *playPause;
 @property MusicChip *musicChip;
 @property CoverArt *art;
+@property Glow *glow;
 @property NSStackView *mediaStrip;
 @property NSTextField *song, *songTime;
 @property PixelSeek *seek;
@@ -1464,9 +1550,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, controls, timeline, close]];
     self.mediaStrip.spacing = 10;
     self.mediaStrip.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 4);
-    self.mediaStrip.wantsLayer = YES;
-    self.mediaStrip.layer.cornerRadius = 8;
-    self.mediaStrip.layer.backgroundColor = coral(0.12).CGColor;
+    self.glow = glowBehind(self.mediaStrip, 8);
+    self.glow.strength = 1.3;
     self.mediaStrip.hidden = YES;
 }
 
@@ -1538,7 +1623,8 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
 @property MenuBarView *menuView;
 @property StageView *stage;
 @property MusicCard *musicCard;
-@property NSImage *artwork;
+@property (nonatomic) NSImage *artwork;
+@property NSArray<NSColor *> *palette;
 @property NSString *artworkFor;
 @property NSMutableDictionary<NSString *, SessionRow *> *rows;
 @property NSTouchBar *modal;
@@ -1888,6 +1974,15 @@ static NSInteger urgency(NSDictionary *s) {
     for (Panel *p in self.panels) {
         [p.confetti stepTo:now];
         [p.allow stepTo:now];
+    }
+    for (Glow *g in @[self.bar.glow, self.bar.musicChip.halo]) {
+        if (g.superview.hidden || g.superview.superview.hidden) continue;
+        g.t = now;
+        g.needsDisplay = YES;
+    }
+    if (self.popover.shown && !self.musicCard.hidden) {
+        self.musicCard.glow.t = now;
+        self.musicCard.glow.needsDisplay = YES;
     }
     if (self.menuView) {
         for (Critter *c in self.menuView.team.arrangedSubviews) {
@@ -2295,6 +2390,12 @@ static NSImage *thumbnail(NSImage *cover) {
     NSImage *small = [[NSImage alloc] initWithSize:NSMakeSize(160, 160)];
     [small addRepresentation:rep];
     return small;
+}
+
+- (void)setArtwork:(NSImage *)artwork {
+    _artwork = artwork;
+    self.palette = coverPalette(artwork);
+    self.bar.glow.colors = self.bar.musicChip.halo.colors = self.musicCard.glow.colors = self.palette;
 }
 
 /** Fetches the playing track's cover once per track: Spotify gives a URL, Apple Music hands over the image itself. */
