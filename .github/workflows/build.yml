@@ -6,6 +6,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile the agent with warnings as errors
-        run: clang -fobjc-arc -O2 -Wall -Werror -Wno-deprecated-declarations -framework AppKit -framework QuartzCore -framework IOKit -o claude-critter src/main.m
+        run: clang -fobjc-arc -O2 -Wall -Werror -Wno-deprecated-declarations -framework AppKit -framework QuartzCore -framework IOKit -framework EventKit -sectcreate __TEXT __info_plist src/Info.plist -o claude-critter src/main.m
       - name: Check every shell script parses
         run: for f in install.sh uninstall.sh bin/*; do sh -n "$f"; done

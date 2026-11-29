@@ -23,6 +23,16 @@ Click it:
 
 The menu follows your system's light or dark theme. To hide the menu bar critter: `defaults write claude-critter hideMenuBar -bool YES && launchctl kickstart -k gui/$(id -u)/com.github.claude-critter`
 
+### Between turns
+
+![The reply ticker, changed files, a meeting reminder and the waiting-room game](docs/extras.gif)
+
+- **Last reply.** When Claude finishes, its final message scrolls across the bar in place of "All finished", and stays until your next prompt.
+- **Changed files.** A "3 files" chip shows what the turn touched. Tap it for a strip of the files with their added and removed lines, swipe through, and tap one to open it in Zed (or your default editor).
+- **Meetings.** From 15 minutes before a calendar event, a "Standup in 4m" pill appears and the critter puts on a tiny tie. The first time, macOS asks for calendar access; say no and this simply stays off.
+- **A game for long waits.** While Claude works, tap the pixel gamepad and the critter dashes along a little runner: tap to jump the pixel bugs. It keeps your best score and closes the moment Claude needs you or finishes.
+- **Pet it.** Tap the critter on the Touch Bar for hearts, swipe across it to feed it a cookie. After about three hours in one session it looks tired, and the menu shows your daily streak.
+
 ### Music
 
 ![Album art, the music strip and the glow](docs/music.gif)
@@ -164,7 +174,7 @@ The motion follows Benji's [Family Values](https://benji.org/family-values): sim
 
 ## How it works
 
-- **Hooks** (`bin/claude-critter-hook`) write `<session>.state.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, permission prompts and SessionEnd, including the start of each shell command so builds and tests get the right prop.
+- **Hooks** (`bin/claude-critter-hook`) write `<session>.state.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop, permission prompts and SessionEnd, including the start of each shell command so builds and tests get the right prop, the transcript's location when a turn ends (for the reply ticker), and each turn's changed files in `<session>.files.json`.
 - **The permission hook** (`bin/claude-critter-permission`) offers each PermissionRequest on the bar and returns Allow or Deny if you tap. It stays silent, leaving the decision to the normal prompt, when the agent isn't running, after 30 seconds, or once the session moves on.
 - **The statusline wrapper** (`bin/claude-critter-statusline`) saves the JSON Claude Code already hands your statusline to `<session>.status.json`, then runs your own command.
 - **The agent** (`src/main.m`, one Objective-C file) reads those files once a second and draws at 30 fps. It uses the private `DFRFoundation` Control Strip API, the same one other Touch Bar tools use, so a future macOS release could break it.

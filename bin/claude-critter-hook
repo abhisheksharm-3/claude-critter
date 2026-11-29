@@ -1,5 +1,6 @@
 #!/bin/sh
-# Records a Claude Code hook event for the Touch Bar critter in ~/.claude/critter/<session>.state.json, and clears the session on SessionEnd.
+# Records a Claude Code hook event for the critter in ~/.claude/critter/<session>.state.json, keeps the turn's changed
+# files in <session>.files.json, and clears the session on SessionEnd.
 dir="$HOME/.claude/critter"
 mkdir -p "$dir"
 input=$(cat)
@@ -7,7 +8,7 @@ sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
 [ -n "$sid" ] || exit 0
 file="$dir/$sid.state.json"
 if [ "$(printf '%s' "$input" | jq -r '.hook_event_name')" = SessionEnd ]; then
-  rm -f "$dir/$sid.state.json" "$dir/$sid.status.json"
+  rm -f "$dir/$sid.state.json" "$dir/$sid.status.json" "$dir/$sid.files.json"
   exit 0
 fi
 prev=$(jq -r '.turn // empty' "$file" 2>/dev/null)
@@ -20,5 +21,24 @@ done
 printf '%s' "$input" | jq -c --arg prev "$prev" --arg tty "$tty" --arg term "${TERM_PROGRAM:-}" '{
   e: .hook_event_name, tool: .tool_name, msg: .message, cwd: .cwd, t: now, tty: $tty, term: $term,
   cmd: ((.tool_input.command // "") | .[0:120]),
+  transcript: (if .hook_event_name == "Stop" then .transcript_path else null end),
   turn: (if .hook_event_name == "UserPromptSubmit" then now else ($prev | tonumber? // null) end)
 }' > "$file.tmp" && mv "$file.tmp" "$file"
+
+files="$dir/$sid.files.json"
+case "$(printf '%s' "$input" | jq -r '.hook_event_name + ":" + (.tool_name // "")')" in
+  UserPromptSubmit:*) echo '[]' > "$files" ;;
+  PostToolUse:Edit|PostToolUse:MultiEdit|PostToolUse:Write|PostToolUse:NotebookEdit)
+    [ -f "$files" ] || echo '[]' > "$files"
+    printf '%s' "$input" | jq -c --slurpfile seen "$files" '
+      def lines: if . == null or . == "" then 0 else (split("\n") | length) end;
+      (.tool_input.file_path // .tool_input.notebook_path) as $path
+      | (if .tool_name == "Write" then {added: (.tool_input.content | lines), removed: 0}
+         elif .tool_name == "MultiEdit" then {added: ([.tool_input.edits[]?.new_string | lines] | add // 0),
+                                              removed: ([.tool_input.edits[]?.old_string | lines] | add // 0)}
+         else {added: ((.tool_input.new_string // .tool_input.new_source) | lines), removed: (.tool_input.old_string | lines)} end) as $d
+      | ($seen[0] // []) as $all
+      | if ($all | map(.path) | index($path)) == null then $all + [{path: $path, added: $d.added, removed: $d.removed}]
+        else $all | map(if .path == $path then .added += $d.added | .removed += $d.removed else . end) end
+    ' > "$files.tmp" && mv "$files.tmp" "$files" ;;
+esac

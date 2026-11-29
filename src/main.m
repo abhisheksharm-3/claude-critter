@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <EventKit/EventKit.h>
 #import <dlfcn.h>
 
 static NSString *const kItemID = @"com.github.claude-critter";
@@ -127,7 +128,8 @@ static void slideOut(NSView *view, CGFloat dx, void (^done)(void)) {
 @property BOOL sweaty, panicked, sleepy, faded, showsRing;
 @property (nonatomic) NSColor *hue;
 @property NSString *prop, *hat;
-@property BOOL grooving;
+@property BOOL grooving, tired, tie;
+@property NSTimeInterval petAt, snackAt;
 @property CGFloat ring;
 @property NSColor *ringColor;
 @property CGFloat scale;
@@ -211,7 +213,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
                 : mood == MoodNeedsYou ? fabs(sin(t * 5)) * 3
                 : mood == MoodDone     ? MAX(0, sin(t * 6)) * 3
                 : self.grooving         ? fabs(sin(t * M_PI * 2)) * 1.5
-                : self.sleepy           ? (sin(t * 1.2) + 1) * 0.25
+                : self.sleepy || self.tired ? (sin(t * 1.2) + 1) * 0.25
                 : (sin(t * 2.2) + 1) * 0.5;
     CGFloat feetBob = round(bob * 2) / 2;
     CGFloat bodyBob = feetBob + (idle == IdleStretch ? round(idlePhase * 5) / 2 : 0);
@@ -229,6 +231,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     _bob = bodyBob;
     [self drawRows:body from:0];
     [self drawFaceAt:t idle:idle];
+    if (self.tie) [self drawTie];
     if (self.grooving) [self drawHeadphones];
     if (self.hat) [self drawHat];
     if (idle == IdleWave) [self drawWaveAt:t];
@@ -237,6 +240,42 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 
     [self drawMarkAt:t];
     if (mood == MoodThinking && self.prop) [self drawPropAt:t];
+    [self drawAffectionAt:t];
+}
+
+/** A tiny coral tie for when a meeting is coming up. */
+- (void)drawTie {
+    [rgb(0xC0392B, 1) setFill];
+    [self pixelAt:7.5 row:7];
+    [rgb(0xE74C3C, 1) setFill];
+    [self pixelAt:7 row:8]; [self pixelAt:8 row:8];
+    [self pixelAt:7.5 row:9];
+}
+
+/** Hearts floating up after a pet; a cookie flying in and getting munched after a snack. */
+- (void)drawAffectionAt:(NSTimeInterval)t {
+    CGFloat pet = t - self.petAt;
+    if (self.petAt && pet >= 0 && pet < 1.6) {
+        NSArray<NSString *> *heart = @[@"XX.XX", @"XXXXX", @"XXXXX", @".XXX.", @"..X.."];
+        for (int i = 0; i < 3; i++) {
+            CGFloat phase = pet / 1.6 - i * 0.22;
+            if (phase < 0 || phase > 1) continue;
+            CGFloat x = 34 + (i % 2) * 5 + sin(phase * 7 + i) * 1.5, top = 12 + phase * 16;
+            drawSprite(heart, @{@"X": rgb(0xFF4F7B, MIN(1, (1 - phase) * 1.6))}, x, top, 1.4);
+        }
+    }
+    CGFloat snack = t - self.snackAt;
+    if (self.snackAt && snack >= 0 && snack < 1.6) {
+        NSArray<NSString *> *cookie = @[@".XXX.", @"XcXXX", @"XXXcX", @".XXX."];
+        if (snack < 0.6) {
+            CGFloat x = 44 - snack / 0.6 * 22;
+            drawSprite(cookie, @{@"X": rgb(0xD9A066, 1), @"c": rgb(0x5A3A2A, 1)}, x, 12 + sin(snack * 10) * 2, 1.5);
+        } else if (fmod(snack * 8, 2) < 1) {
+            [rgb(0xD9A066, 1) setFill];
+            NSRectFill(NSMakeRect(30 + snack * 4, 6, 1.5, 1.5));
+            NSRectFill(NSMakeRect(34 - snack * 3, 4, 1.5, 1.5));
+        }
+    }
 }
 
 - (void)drawRows:(NSArray<NSString *> *)rows from:(NSUInteger)firstRow {
@@ -348,14 +387,20 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
 - (void)drawFaceAt:(NSTimeInterval)t idle:(Idle)idle {
     NSColor *ink = rgb(0x2A1915, 1);
     CGFloat look = self.mood == MoodThinking && !self.panicked ? (fmod(t, 2.4) < 1.2 ? -1 : 1) : 0;
-    BOOL calm = self.mood != MoodNeedsYou && self.mood != MoodDone && !self.panicked;
+    BOOL petting = self.petAt && t - self.petAt >= 0 && t - self.petAt < 1.6;
+    BOOL munching = self.snackAt && t - self.snackAt >= 0.6 && t - self.snackAt < 1.6;
+    BOOL calm = self.mood != MoodNeedsYou && self.mood != MoodDone && !self.panicked && !petting;
     BOOL blink = calm && (self.sleepy || idle == IdleYawn || fmod(t, 3.7) < 0.14);
     CGFloat eyeRow = 5 - _eyeLift;
     for (CGFloat eye = 4; eye <= 10; eye += 6) {
         CGFloat x = eye + look;
         [ink setFill];
-        if (self.mood == MoodDone) {
+        if (self.mood == MoodDone || petting) {
             [self pixelAt:x - 0.5 row:5]; [self pixelAt:x + 0.5 row:4]; [self pixelAt:x + 1.5 row:5];
+        } else if (self.tired && calm) {
+            [self pixelAt:x row:eyeRow]; [self pixelAt:x + 1 row:eyeRow];
+            [NSColor.whiteColor setFill];
+            [self pixelAt:x + 1 row:eyeRow];
         } else if (blink) {
             [self pixelAt:x row:eyeRow]; [self pixelAt:x + 1 row:eyeRow];
         } else {
@@ -365,7 +410,11 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
         }
     }
     [ink setFill];
-    if (self.mood == MoodDone) {
+    if (munching) {
+        BOOL open = fmod(t * 8, 2) < 1;
+        [self pixelAt:7 row:7]; [self pixelAt:8 row:7];
+        if (open) { [self pixelAt:7 row:8]; [self pixelAt:8 row:8]; }
+    } else if (self.mood == MoodDone || petting) {
         [self pixelAt:7 row:7]; [self pixelAt:8 row:7];
     } else if (self.panicked) {
         [self pixelAt:7 row:7]; [self pixelAt:8 row:7]; [self pixelAt:7 row:8]; [self pixelAt:8 row:8];
@@ -895,6 +944,12 @@ static NSString *sessionDir(void) { return [NSHomeDirectory() stringByAppendingP
 /** Sessions with no hook event for this long are treated as closed. */
 static const NSTimeInterval kStale = 12 * 3600;
 
+static NSArray *readJSONArray(NSString *path) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    return [obj isKindOfClass:NSArray.class] ? obj : nil;
+}
+
 static NSDictionary *readJSON(NSString *path) {
     NSData *d = [NSData dataWithContentsOfFile:path];
     id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -1123,6 +1178,9 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *pixelIcons(void) {
             @"pause": @[@"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX", @"XX..XX"],
             @"down": @[@"X.....X", @".X...X.", @"..X.X..", @"...X..."],
             @"close": @[@"X...X", @".X.X.", @"..X..", @".X.X.", @"X...X"],
+            @"gamepad": @[@".XXXXXXX.", @"XX.XXXX.X", @"X...XX.XX", @"XX.XXXXXX", @".XXX.XXX."],
+            @"doc": @[@"XXXX.", @"X..XX", @"X...X", @"X.X.X", @"X...X", @"X.X.X", @"XXXXX"],
+            @"clock": @[@".XXX.", @"X.X.X", @"X.XXX", @"X...X", @".XXX."],
         };
     });
     return icons;
@@ -1597,13 +1655,212 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
 
 @end
 
+/** A line of text that scrolls right to left on a loop, for Claude's last reply. */
+@interface Marquee : NSView
+@property (nonatomic) NSString *text;
+@property NSTimeInterval t, startedAt;
+@end
+
+@implementation Marquee
+- (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, 18); }
+- (void)setText:(NSString *)text {
+    if ([text isEqual:_text]) return;
+    _text = text;
+    self.startedAt = self.t;
+}
+- (void)drawRect:(NSRect)dirty {
+    if (!self.text.length) return;
+    NSDictionary *style = @{NSFontAttributeName: systemFont(12, NSFontWeightMedium), NSForegroundColorAttributeName: cream(0.85)};
+    CGFloat width = [self.text sizeWithAttributes:style].width, gap = 60;
+    CGFloat w = self.bounds.size.width, y = (self.bounds.size.height - 15) / 2;
+    CGFloat travel = width + gap, offset = reduceMotion() ? 0 : fmod(MAX(0, self.t - self.startedAt - 1.2) * 34, travel);
+    if (width <= w) offset = 0;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(self.bounds);
+    [self.text drawAtPoint:NSMakePoint(-offset, y) withAttributes:style];
+    if (width > w) [self.text drawAtPoint:NSMakePoint(-offset + travel, y) withAttributes:style];
+    NSGradient *fade = [[NSGradient alloc] initWithColors:@[NSColor.blackColor, [NSColor colorWithWhite:0 alpha:0]]];
+    if (offset > 0) [fade drawInRect:NSMakeRect(0, 0, 14, self.bounds.size.height) angle:0];
+    if (width > w) [fade drawInRect:NSMakeRect(w - 18, 0, 18, self.bounds.size.height) angle:180];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+/** A small coral pill with a pixel icon and a short label, for the files chip and the meeting reminder. */
+@interface Pill : NSView
+@property NSString *icon;
+@property NSTextField *text;
+@property NSColor *tint;
+@property (weak) id target;
+@property SEL action;
+@end
+
+@implementation Pill
+- (instancetype)initWithIcon:(NSString *)icon target:(id)target action:(SEL)action {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.icon = icon;
+    self.target = target;
+    self.action = action;
+    self.tint = coral(1);
+    self.allowedTouchTypes = NSTouchTypeMaskDirect;
+    self.text = label(systemFont(11, NSFontWeightSemibold), cream(1));
+    self.text.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.text setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self addSubview:self.text];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.text.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:26],
+        [self.text.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+        [self.text.centerYAnchor constraintEqualToAnchor:self.centerYAnchor], [self.heightAnchor constraintEqualToConstant:26]]];
+    return self;
+}
+- (void)drawRect:(NSRect)dirty {
+    [[self.tint colorWithAlphaComponent:0.22] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7 yRadius:7] fill];
+    NSArray<NSString *> *rows = pixelIcons()[self.icon];
+    CGFloat u = 1.5, top = (self.bounds.size.height + rows.count * u) / 2;
+    drawSprite(rows, @{@"X": cream(0.95)}, 10, top, u);
+}
+- (void)touchesEndedWithEvent:(NSEvent *)event { if (self.target) [NSApp sendAction:self.action to:self.target from:self]; }
+- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event { if (self.target) [NSApp sendAction:self.action to:self.target from:self]; }
+@end
+
+/** One changed file in the files strip: its name and line counts. Tap to open it. */
+@interface FileTile : NSView
+@property NSString *path;
+@property (copy) void (^onOpen)(NSString *path);
+@end
+
+@implementation FileTile
+- (instancetype)initWithPath:(NSString *)path added:(NSInteger)added removed:(NSInteger)removed {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    self.path = path;
+    self.allowedTouchTypes = NSTouchTypeMaskDirect;
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:path.lastPathComponent
+        attributes:@{NSFontAttributeName: systemFont(11, NSFontWeightSemibold), NSForegroundColorAttributeName: cream(1)}];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  +%ld", (long)added]
+        attributes:@{NSFontAttributeName: numberFont(10, NSFontWeightBold), NSForegroundColorAttributeName: rgb(0x7EE787, 1)}]];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@" −%ld", (long)removed]
+        attributes:@{NSFontAttributeName: numberFont(10, NSFontWeightBold), NSForegroundColorAttributeName: rgb(0xFF7B72, 1)}]];
+    NSTextField *field = [NSTextField labelWithAttributedString:text];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:field];
+    [NSLayoutConstraint activateConstraints:@[
+        [field.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10], [field.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+        [field.centerYAnchor constraintEqualToAnchor:self.centerYAnchor], [self.heightAnchor constraintEqualToConstant:26]]];
+    return self;
+}
+- (void)drawRect:(NSRect)dirty {
+    [[NSColor colorWithWhite:1 alpha:0.1] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7 yRadius:7] fill];
+}
+- (void)touchesEndedWithEvent:(NSEvent *)event { if (self.onOpen) self.onOpen(self.path); }
+- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event { if (self.onOpen) self.onOpen(self.path); }
+@end
+
+typedef struct { CGFloat x, w, h; } Obstacle;
+enum { kMaxObstacles = 8 };
+
+/**
+ * A little runner for long waits: the critter dashes along, tap to jump the pixel bugs. It speeds up over time, keeps a
+ * best score, and is closed by the app the moment Claude needs you or finishes.
+ */
+@interface RunnerGame : NSView
+@property NSTimeInterval last;
+@property CGFloat y, vy, speed, score, spawnIn;
+@property BOOL over;
+@property NSColor *hue;
+@end
+
+@implementation RunnerGame {
+    Obstacle _obstacles[kMaxObstacles];
+    int _count;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) { self.allowedTouchTypes = NSTouchTypeMaskDirect; [self restart]; }
+    return self;
+}
+
+- (NSSize)intrinsicContentSize { return NSMakeSize(620, 30); }
+
+- (void)restart {
+    _count = 0;
+    self.y = 0; self.vy = 0; self.speed = 130; self.score = 0; self.spawnIn = 0.8; self.over = NO; self.last = 0;
+}
+
+- (void)jump {
+    if (self.over) { [self restart]; return; }
+    if (self.y <= 0.01) self.vy = 150;
+}
+
+- (void)touchesBeganWithEvent:(NSEvent *)event { [self jump]; }
+- (void)mouseDown:(NSEvent *)event { [self jump]; }
+
+- (void)stepTo:(NSTimeInterval)now {
+    CGFloat dt = self.last ? MIN(0.05, now - self.last) : 0;
+    self.last = now;
+    if (!self.over && dt > 0) {
+        self.vy -= 520 * dt;
+        self.y = MAX(0, self.y + self.vy * dt);
+        if (self.y == 0) self.vy = MAX(0, self.vy);
+        self.speed += 5 * dt;
+        self.score += dt * 10;
+        for (int i = 0; i < _count; i++) _obstacles[i].x -= self.speed * dt;
+        while (_count && _obstacles[0].x + _obstacles[0].w < 0) {
+            memmove(_obstacles, _obstacles + 1, sizeof(Obstacle) * --_count);
+        }
+        self.spawnIn -= dt;
+        if (self.spawnIn <= 0 && _count < kMaxObstacles) {
+            _obstacles[_count++] = (Obstacle){self.bounds.size.width + 10, 9, 6 + arc4random_uniform(3) * 1.5};
+            self.spawnIn = 0.7 + arc4random_uniform(100) / 80.0 * (130 / self.speed);
+        }
+        NSRect me = NSMakeRect(28, 3 + self.y, 14, 10);
+        for (int i = 0; i < _count; i++)
+            if (NSIntersectsRect(NSInsetRect(me, 2, 1), NSMakeRect(_obstacles[i].x, 3, _obstacles[i].w, _obstacles[i].h))) {
+                self.over = YES;
+                NSInteger best = [NSUserDefaults.standardUserDefaults integerForKey:@"bestRun"];
+                if ((NSInteger)self.score > best) [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)self.score forKey:@"bestRun"];
+            }
+    }
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds;
+    [[NSColor colorWithWhite:0.5 alpha:0.35] setFill];
+    for (CGFloat x = fmod(-self.score * 13, 8); x < b.size.width; x += 8) NSRectFill(NSMakeRect(x, 1, 4, 1));
+    NSColor *body = self.hue ?: coral(1);
+    NSArray<NSString *> *runner = fmod(self.score, 2) < 1 ? @[@"..oooo..", @".oooooo.", @"ooeooeoo", @"oooooooo", @".o....o."]
+                                                          : @[@"..oooo..", @".oooooo.", @"ooeooeoo", @"oooooooo", @"..o..o.."];
+    drawSprite(runner, @{@"o": body, @"e": rgb(0x2A1915, 1)}, 28, 3 + self.y + 10, 1.75);
+    for (int i = 0; i < _count; i++) {
+        Obstacle o = _obstacles[i];
+        drawSprite(@[@"X.X.X", @".XXX.", @"XXXXX", @".X.X."], @{@"X": rgb(0x7EE787, 1)}, o.x, 3 + o.h, o.w / 5);
+    }
+    NSInteger best = [NSUserDefaults.standardUserDefaults integerForKey:@"bestRun"];
+    NSString *hud = self.over ? [NSString stringWithFormat:@"%ld  ·  tap to run again  ·  best %ld", (long)self.score, (long)MAX(best, (NSInteger)self.score)]
+                              : [NSString stringWithFormat:@"%ld   best %ld", (long)self.score, (long)best];
+    NSDictionary *style = @{NSFontAttributeName: numberFont(11, NSFontWeightBold), NSForegroundColorAttributeName: cream(self.over ? 1 : 0.7)};
+    NSSize size = [hud sizeWithAttributes:style];
+    [hud drawAtPoint:NSMakePoint(b.size.width - size.width - 6, b.size.height - size.height - 2) withAttributes:style];
+}
+
+@end
+
 /** The Touch Bar's full-width status row, wired to the app's actions; the app owns the state and pushes values in. */
 @interface Panel : NSObject
 @property PixelButton *playPause;
 @property MusicChip *musicChip;
 @property CoverArt *art;
 @property Glow *glow;
-@property NSStackView *volumeBox, *systemStrip, *brightnessGroup, *volumeGroup;
+@property NSStackView *volumeBox, *systemStrip, *brightnessGroup, *volumeGroup, *filesStrip, *filesList, *gameStrip;
+@property Marquee *marquee;
+@property Pill *filesPill, *meetingPill;
+@property NSView *modelColumn;
+@property PixelButton *gameButton;
+@property RunnerGame *game;
 @property PixelButton *mute;
 @property PixelSeek *volume, *brightness;
 @property NSStackView *mediaStrip;
@@ -1649,7 +1906,10 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     self.bar = [Bar new];
 
     [self onTap:self.thread target:target action:@selector(cycleSession)];
-    [self onTap:self.critter target:target action:@selector(cycleSession)];
+    [self onTap:self.critter target:target action:@selector(petCritter)];
+    NSPanGestureRecognizer *feed = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(feedCritter:)];
+    feed.allowedTouchTypes = NSTouchTypeMaskDirect;
+    [self.critter addGestureRecognizer:feed];
     [self onTap:self.title target:target action:@selector(jumpToTerminal)];
     [self onTap:self.subtitle target:target action:@selector(subtitleTapped)];
 
@@ -1657,7 +1917,8 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     ctxRow.spacing = 6;
     NSTextField *ctxCaption = label(systemFont(8 * k, NSFontWeightSemibold), dimText());
     ctxCaption.stringValue = @"CONTEXT";
-    self.stats = [NSStackView stackViewWithViews:@[column(self.modelCaption, self.model), column(ctxCaption, ctxRow), column(self.rollCaption, self.rollValue)]];
+    self.modelColumn = column(self.modelCaption, self.model);
+    self.stats = [NSStackView stackViewWithViews:@[self.modelColumn, column(ctxCaption, ctxRow), column(self.rollCaption, self.rollValue)]];
     self.stats.spacing = 20;
     [self.stats setClippingResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
 
@@ -1674,6 +1935,7 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
 
     [self buildMediaWithTarget:target];
     [self buildVolumeWithTarget:target];
+    [self buildExtrasWithTarget:target];
 
     NSPanGestureRecognizer *swipe = [[NSPanGestureRecognizer alloc] initWithTarget:target action:@selector(swiped:)];
     swipe.allowedTouchTypes = NSTouchTypeMaskDirect;
@@ -1766,11 +2028,50 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     self.systemStrip.hidden = YES;
 }
 
+/** Claude's last reply, the files and meeting pills, the files strip, and the waiting-room game. */
+- (void)buildExtrasWithTarget:(id)target {
+    self.marquee = [Marquee new];
+    [self.marquee.widthAnchor constraintLessThanOrEqualToConstant:300].active = YES;
+    [self.marquee.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
+    [self.marquee setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 2 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    self.marquee.hidden = YES;
+    self.filesPill = [[Pill alloc] initWithIcon:@"doc" target:target action:@selector(toggleFiles)];
+    self.filesPill.hidden = YES;
+    self.meetingPill = [[Pill alloc] initWithIcon:@"clock" target:nil action:NULL];
+    self.meetingPill.tint = rgb(0x5AA9F0, 1);
+    self.meetingPill.hidden = YES;
+    self.gameButton = [PixelButton icon:@"gamepad" width:36 target:target action:@selector(toggleGame)];
+    self.gameButton.hidden = YES;
+
+    self.filesList = [NSStackView stackViewWithViews:@[]];
+    self.filesList.spacing = 6;
+    NSScrollView *scroll = [NSScrollView new];
+    scroll.documentView = self.filesList;
+    scroll.drawsBackground = NO;
+    scroll.hasHorizontalScroller = NO;
+    [scroll.widthAnchor constraintEqualToConstant:560].active = YES;
+    [scroll.heightAnchor constraintEqualToConstant:30].active = YES;
+    PixelButton *closeFiles = [PixelButton icon:@"close" width:30 target:target action:@selector(toggleFiles)];
+    closeFiles.ink = cream(0.45);
+    self.filesStrip = [NSStackView stackViewWithViews:@[scroll, closeFiles]];
+    self.filesStrip.spacing = 8;
+    self.filesStrip.hidden = YES;
+
+    self.game = [RunnerGame new];
+    PixelButton *closeGame = [PixelButton icon:@"close" width:30 target:target action:@selector(toggleGame)];
+    closeGame.ink = cream(0.45);
+    self.gameStrip = [NSStackView stackViewWithViews:@[self.game, closeGame]];
+    self.gameStrip.spacing = 8;
+    self.gameStrip.hidden = YES;
+}
+
 /** The Touch Bar: critter, status, then stats or the controls that replace them, in one 30-point row. */
 - (NSView *)rowLayout {
-    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle]];
+    self.info = [NSStackView stackViewWithViews:@[column(self.thread, self.title), self.subtitle, self.marquee]];
     self.info.spacing = 12;
-    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.stats, self.musicChip, self.mediaStrip, self.systemStrip, self.askControls, self.volumeBox]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[self.critter, self.info, [NSView new], self.meetingPill, self.filesPill, self.gameButton,
+                                                        self.stats, self.musicChip, self.mediaStrip, self.systemStrip, self.filesStrip,
+                                                        self.gameStrip, self.askControls, self.volumeBox]];
     row.spacing = 12;
     [row setCustomSpacing:18 afterView:self.info];
     [row setCustomSpacing:4 afterView:self.stats];
@@ -1904,6 +2205,11 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
 @property NSDictionary *nowPlaying, *player;
 @property BOOL mediaOpen;
 @property NSString *systemOpen;
+@property BOOL filesOpen, gameOpen;
+@property NSMutableDictionary<NSString *, id> *replies;
+@property NSArray<NSDictionary *> *files;
+@property NSDictionary *meeting;
+@property id eventStore;
 @property NSHashTable<NSView *> *closing;
 @property NSTimeInterval systemTouchedAt;
 @property NSTimeInterval mediaTouchedAt, playerPolledAt;
@@ -1923,6 +2229,7 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     self.handledEvents = [NSMutableSet new];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"keepAwake": @YES}];
     [self listenForMusic];
+    [self watchCalendar];
     self.bar = [[Panel alloc] initWithTarget:self];
     if (hasTouchBarHardware()) [self setUpTouchBar];
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"hideMenuBar"]) [self setUpMenuBar];
@@ -2126,6 +2433,9 @@ static NSInteger urgency(NSDictionary *s) {
     if (waiting) [parts addObject:[NSString stringWithFormat:@"%lu waiting", waiting]];
     if (working) [parts addObject:[NSString stringWithFormat:@"%lu working", working]];
     if (!parts.count) [parts addObject:[NSString stringWithFormat:@"%lu open", self.sessions.count]];
+    NSInteger streak = [self streak];
+    if (streak > 1) [parts addObject:[NSString stringWithFormat:@"%ld-day streak", (long)streak]];
+    if ([self meetingLine]) [parts addObject:[self meetingLine]];
     self.stage.caption.stringValue = [parts componentsJoinedByString:@" · "];
     [self showStage:stable];
 
@@ -2243,6 +2553,12 @@ static NSInteger urgency(NSDictionary *s) {
         [p.confetti stepTo:now];
         [p.allow stepTo:now];
     }
+    Panel *bar = self.bar;
+    if (!bar.gameStrip.hidden) [bar.game stepTo:now];
+    if (!bar.marquee.hidden) {
+        bar.marquee.t = now;
+        bar.marquee.needsDisplay = YES;
+    }
     if (self.bar.glow.alphaValue > 0) {
         self.bar.glow.t = now;
         self.bar.glow.needsDisplay = YES;
@@ -2327,6 +2643,9 @@ static NSInteger urgency(NSDictionary *s) {
         for (Panel *p in self.panels) for (NSView *v in @[p.info, p.stats]) slideIn(v, self.swipeDirection * 28, 0);
         self.swipeDirection = 0;
     }
+    NSArray *changed = chosen[@"sid"] ? readJSONArray([sessionDir() stringByAppendingFormat:@"/%@.files.json", chosen[@"sid"]]) : nil;
+    self.files = changed ?: @[];
+    if (!self.files.count) self.filesOpen = NO;
     [self showState:chosen sessionChanged:sessionChanged];
     [self showStats:stats snap:sessionChanged];
     [self applyMoodOverlays];
@@ -2359,7 +2678,11 @@ static NSInteger urgency(NSDictionary *s) {
     BOOL fullWidth = [NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"];
     if (self.systemOpen && NSProcessInfo.processInfo.systemUptime - self.systemTouchedAt > 15) self.systemOpen = nil;
     BOOL systemShowing = fullWidth && self.systemOpen && !ask;
-    BOOL mediaShowing = self.mediaOpen && self.player && !ask && !systemShowing;
+    if (mood != MoodThinking) self.gameOpen = NO;
+    BOOL gameShowing = self.gameOpen && !ask;
+    BOOL filesShowing = self.filesOpen && self.files.count && !ask && !gameShowing;
+    BOOL mediaShowing = self.mediaOpen && self.player && !ask && !systemShowing && !gameShowing && !filesShowing;
+    NSString *reply = [self replyFor:s mood:mood];
     BOOL titleChanged = ![self.bar.title.stringValue isEqualToString:title];
     BOOL subChanged = ![self.activityText isEqualToString:sub];
     if (![ask[@"id"] isEqual:self.ask[@"id"]]) for (Panel *p in self.panels) [p.allow reset];
@@ -2374,7 +2697,19 @@ static NSInteger urgency(NSDictionary *s) {
         p.allow.hidden = ![ask[@"allowable"] boolValue];
         [self showStrip:p.mediaStrip visible:mediaShowing];
         [self showStrip:p.systemStrip visible:systemShowing];
-        BOOL stripOut = mediaShowing || systemShowing || self.closing.count;
+        [self showStrip:p.filesStrip visible:filesShowing];
+        [self showStrip:p.gameStrip visible:gameShowing];
+        BOOL stripOut = mediaShowing || systemShowing || filesShowing || gameShowing || self.closing.count;
+        BOOL settled = mood == MoodDone || mood == MoodReady;
+        p.marquee.hidden = stripOut || ask || !settled || !reply || self.expandedLine;
+        p.marquee.text = reply;
+        p.subtitle.hidden = !p.marquee.hidden;
+        p.gameButton.hidden = stripOut || mood != MoodThinking;
+        p.filesPill.hidden = stripOut || ask || !settled || !self.files.count;
+        p.filesPill.text.stringValue = [NSString stringWithFormat:@"%lu file%@", self.files.count, self.files.count == 1 ? @"" : @"s"];
+        p.meetingPill.hidden = stripOut || ask || ![self meetingLine];
+        p.meetingPill.text.stringValue = [self meetingLine] ?: @"";
+        p.modelColumn.hidden = !p.filesPill.hidden || !p.meetingPill.hidden;
         p.stats.hidden = ask || self.expandedLine || stripOut;
         p.info.hidden = stripOut;
         if (self.systemOpen) {
@@ -2413,6 +2748,156 @@ static NSInteger urgency(NSDictionary *s) {
         [self refresh];
         for (NSView *v in @[self.bar.info, self.bar.stats]) if (!v.hidden) slideIn(v, -18, 0);
     });
+}
+
+/**
+ * Claude's last reply for a finished session, read once from the tail of its transcript: the final text it wrote,
+ * flattened to one line and trimmed. Kept until the next prompt, so it shows while the session is Done or Ready.
+ */
+- (NSString *)replyFor:(NSDictionary *)s mood:(Mood)mood {
+    if (!self.replies) self.replies = [NSMutableDictionary new];
+    NSString *sid = s[@"sid"], *path = s[@"transcript"];
+    if (!sid || (mood != MoodDone && mood != MoodReady)) return nil;
+    if (![s[@"e"] isEqual:@"Stop"] || ![path isKindOfClass:NSString.class]) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@:%@", sid, s[@"t"]];
+    id cached = self.replies[key];
+    if (cached) return cached == NSNull.null ? nil : cached;
+    NSString *reply = lastAssistantText(path);
+    self.replies[key] = reply ?: NSNull.null;
+    return reply;
+}
+
+static NSString *lastAssistantText(NSString *path) {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!file) return nil;
+    unsigned long long size = [file seekToEndOfFile];
+    [file seekToFileOffset:size > 400000 ? size - 400000 : 0];
+    NSString *tail = [[NSString alloc] initWithData:[file readDataToEndOfFile] encoding:NSUTF8StringEncoding];
+    [file closeFile];
+    for (NSString *line in [[tail componentsSeparatedByString:@"\n"] reverseObjectEnumerator]) {
+        if (![line containsString:@"\"assistant\""]) continue;
+        NSDictionary *entry = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"type"] isEqual:@"assistant"]) continue;
+        NSMutableArray *texts = [NSMutableArray new];
+        for (NSDictionary *block in [entry valueForKeyPath:@"message.content"])
+            if ([block isKindOfClass:NSDictionary.class] && [block[@"type"] isEqual:@"text"] && [block[@"text"] length]) [texts addObject:block[@"text"]];
+        if (!texts.count) continue;
+        NSString *text = [texts componentsJoinedByString:@" "];
+        for (NSString *mark in @[@"**", @"`", @"#", @"> ", @"- "]) text = [text stringByReplacingOccurrencesOfString:mark withString:@""];
+        NSArray *words = [[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                          filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+        text = [words componentsJoinedByString:@" "];
+        return text.length > 260 ? [[text substringToIndex:259] stringByAppendingString:@"…"] : (text.length ? text : nil);
+    }
+    return nil;
+}
+
+/** "Standup in 4m" from 15 minutes before the next calendar event until 5 minutes after it starts, else nil. */
+- (NSString *)meetingLine {
+    NSDate *start = self.meeting[@"start"];
+    if (!start) return nil;
+    double until = start.timeIntervalSinceNow;
+    if (until > 900 || until < -300) return nil;
+    NSString *title = self.meeting[@"title"];
+    if (title.length > 18) title = [[title substringToIndex:17] stringByAppendingString:@"…"];
+    return until <= 30 ? [title stringByAppendingString:@" now"] : [NSString stringWithFormat:@"%@ in %.0fm", title, ceil(until / 60)];
+}
+
+/** Asks once for calendar access and then checks the next event every minute; silently does nothing if refused. */
+- (void)watchCalendar {
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"calendar": @YES}];
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"calendar"]) return;
+    EKEventStore *store = [EKEventStore new];
+    self.eventStore = store;
+    [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
+        if (!granted) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self checkCalendar];
+            [NSTimer scheduledTimerWithTimeInterval:60 repeats:YES block:^(NSTimer *t) { [self checkCalendar]; }];
+        });
+    }];
+}
+
+- (void)checkCalendar {
+    EKEventStore *store = self.eventStore;
+    NSPredicate *window = [store predicateForEventsWithStartDate:[NSDate dateWithTimeIntervalSinceNow:-300]
+                                                        endDate:[NSDate dateWithTimeIntervalSinceNow:7200] calendars:nil];
+    EKEvent *next = nil;
+    for (EKEvent *event in [store eventsMatchingPredicate:window]) {
+        if (event.allDay || event.status == EKEventStatusCanceled || event.startDate.timeIntervalSinceNow < -300) continue;
+        if (!next || [event.startDate compare:next.startDate] == NSOrderedAscending) next = event;
+    }
+    self.meeting = next ? @{@"title": next.title ?: @"Meeting", @"start": next.startDate} : nil;
+}
+
+/** Counts consecutive days with at least one Claude session, updated once a day. */
+- (NSInteger)streak {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *today = [NSISO8601DateFormatter stringFromDate:NSDate.date timeZone:NSTimeZone.localTimeZone
+                                               formatOptions:NSISO8601DateFormatWithFullDate];
+    NSString *last = [d stringForKey:@"streakDay"];
+    if (self.sessions.count && ![last isEqual:today]) {
+        NSString *yesterday = [NSISO8601DateFormatter stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-86400]
+                                                            timeZone:NSTimeZone.localTimeZone formatOptions:NSISO8601DateFormatWithFullDate];
+        [d setInteger:[last isEqual:yesterday] ? [d integerForKey:@"streak"] + 1 : 1 forKey:@"streak"];
+        [d setObject:today forKey:@"streakDay"];
+    }
+    return [d integerForKey:@"streak"];
+}
+
+- (void)petCritter {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    for (Critter *c in self.critters) c.petAt = now;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setInteger:[d integerForKey:@"pets"] + 1 forKey:@"pets"];
+}
+
+- (void)feedCritter:(NSPanGestureRecognizer *)pan {
+    if (pan.state != NSGestureRecognizerStateEnded || fabs([pan translationInView:pan.view].x) < 8) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    for (Critter *c in self.critters) c.snackAt = now;
+}
+
+- (void)toggleGame {
+    self.gameOpen = !self.gameOpen;
+    if (self.gameOpen) {
+        self.mediaOpen = NO;
+        self.systemOpen = nil;
+        self.filesOpen = NO;
+        [self.bar.game restart];
+        self.bar.game.hue = self.bar.critter.hue;
+        slideIn(self.bar.gameStrip, 24, 0);
+    }
+    [self refresh];
+}
+
+/** Opens the strip of files the last turn changed; each opens in Zed, or the default editor without it. */
+- (void)toggleFiles {
+    self.filesOpen = !self.filesOpen;
+    if (self.filesOpen) {
+        self.mediaOpen = NO;
+        self.systemOpen = nil;
+        NSMutableArray *tiles = [NSMutableArray new];
+        __weak App *weakSelf = self;
+        for (NSDictionary *f in self.files) {
+            FileTile *tile = [[FileTile alloc] initWithPath:f[@"path"] added:[f[@"added"] integerValue] removed:[f[@"removed"] integerValue]];
+            tile.onOpen = ^(NSString *path) { [weakSelf openFile:path]; };
+            [tiles addObject:tile];
+        }
+        [self.bar.filesList setViews:tiles inGravity:NSStackViewGravityLeading];
+        [self.bar.filesList layoutSubtreeIfNeeded];
+        [self.bar.filesList setFrameSize:self.bar.filesList.fittingSize];
+        slideIn(self.bar.filesStrip, 24, 0);
+    }
+    [self refresh];
+}
+
+- (void)openFile:(NSString *)path {
+    NSURL *zed = [NSURL fileURLWithPath:@"/Applications/Zed.app/Contents/MacOS/cli"];
+    if ([NSFileManager.defaultManager isExecutableFileAtPath:zed.path])
+        [NSTask launchedTaskWithExecutableURL:zed arguments:@[path] error:nil terminationHandler:nil];
+    else
+        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
 }
 
 /** Pops the bar up for each new permission prompt, and throws confetti when a long turn finishes, once per event. */
@@ -2519,7 +3004,11 @@ static NSInteger urgency(NSDictionary *s) {
     double fiveH = [[j valueForKeyPath:@"rate_limits.five_hour.used_percentage"] doubleValue];
     double idle = NSDate.date.timeIntervalSince1970 - [self.chosen[@"t"] doubleValue];
     BOOL cold = j[@"prompt_cache"] && !countdown([[j valueForKeyPath:@"prompt_cache.expires_at"] doubleValue]);
+    BOOL longHaul = [[j valueForKeyPath:@"cost.total_duration_ms"] doubleValue] > 3 * 3600 * 1000;
+    BOOL meetingSoon = [self meetingLine] != nil;
     for (Critter *c in self.critters) {
+        c.tired = longHaul;
+        c.tie = meetingSoon;
         c.grooving = self.nowPlaying != nil;
         c.sweaty = context >= 80;
         c.panicked = fiveH >= 90;

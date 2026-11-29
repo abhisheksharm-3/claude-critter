@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>claude-critter</string>
+  <key>CFBundleName</key><string>claude-critter</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>The critter wears a tie and shows a reminder when a meeting is about to start.</string>
+  <key>NSAppleEventsUsageDescription</key><string>The critter controls Spotify or Music for the music controls and jumps to your Terminal session.</string>
+</dict>
+</plist>
