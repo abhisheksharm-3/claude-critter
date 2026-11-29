@@ -25,6 +25,8 @@ The menu follows your system's light or dark theme. To hide the menu bar critter
 
 ### Music
 
+![Album art, the music strip and the glow](docs/music.gif)
+
 When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to.
 
 The song's album art appears on the Touch Bar whenever there's a track, dimmed while paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu shows the same controls. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music. While a song plays, soft clouds in the cover's own colours drift slowly behind the whole Touch Bar and the menu's music card, fading out when you pause: a glow made from the artwork itself, with nothing fetched from anywhere else.
@@ -131,6 +133,8 @@ Then start a new Claude Code session. Setup:
 Re-running it is safe. To update, run `brew upgrade claude-critter`, or `git pull && ./install.sh`.
 
 ### Full-width mode
+
+![Brightness and volume in full-width mode](docs/controls.gif)
 
 Turn on **Full-width Touch Bar** at the bottom of the menu (or `defaults write claude-critter fullWidth -bool YES`) and the critter bar takes the entire Touch Bar: no ✕, no Control Strip, and the music glow runs edge to edge, fading into black at both ends. In their place, the right end gets a pixel sun and speaker: tap the sun for a brightness slider or the speaker for volume and mute, each sliding in where the stats were and tucking away after 15 seconds. ⌄ tucks the whole bar away when you need the current app's own Touch Bar buttons; tap the critter in the Control Strip to bring it back. The switch only appears on Macs that have a Touch Bar.
 

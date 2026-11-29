@@ -513,10 +513,7 @@ static const CGFloat kPx = 2, kLeft = 3, kBase = 1.5;
     NSInteger count = MAX(1, (NSInteger)((self.bounds.size.width + gap) / (block + gap)));
     NSInteger filled = (NSInteger)round(MAX(0, MIN(1, self.fraction)) * count);
     if (self.fraction > 0 && filled == 0) filled = 1;
-    NSColor *empty = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *a) {
-        BOOL dark = [a bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
-        return dark ? [NSColor colorWithWhite:1 alpha:0.16] : [NSColor colorWithWhite:0 alpha:0.14];
-    }];
+    NSColor *empty = [NSColor colorWithWhite:0.5 alpha:0.3];
     for (NSInteger i = 0; i < count; i++) {
         [(i < filled ? (self.color ?: NSColor.whiteColor) : empty) setFill];
         NSRect cell = NSMakeRect(i * (block + gap), 0, block, self.bounds.size.height);
@@ -1813,8 +1810,8 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     self.bar.needsDisplay = YES;
     self.percent.stringValue = [NSString stringWithFormat:@"%@%%", used];
     double resets = [limit[@"resets_at"] doubleValue], left = resets - NSDate.date.timeIntervalSince1970;
-    self.resets.stringValue = left <= 0 ? @"" : left < 86400 ? [@"resets in " stringByAppendingString:countdown(resets)]
-                                                             : [NSString stringWithFormat:@"resets in %.0fd %.0fh", floor(left / 86400), fmod(floor(left / 3600), 24)];
+    self.resets.stringValue = left <= 0 ? @"" : left < 86400 ? [@"in " stringByAppendingString:countdown(resets)]
+                                                             : [NSString stringWithFormat:@"in %.0fd %.0fh", floor(left / 86400), fmod(floor(left / 3600), 24)];
 }
 
 @end
@@ -1992,7 +1989,7 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     self.footnote = label(systemFont(11, NSFontWeightRegular), popDim());
     NSBox *rule = [NSBox new];
     rule.boxType = NSBoxSeparator;
-    PixelToggle *fullWidth = [[PixelToggle alloc] initWithTitle:@"Full-width Touch Bar: hides ✕ and the Control Strip, adds brightness and volume"
+    PixelToggle *fullWidth = [[PixelToggle alloc] initWithTitle:@"Full-width Touch Bar"
                                                              on:[NSUserDefaults.standardUserDefaults boolForKey:@"fullWidth"]
                                                          target:self action:@selector(toggleFullWidth:)];
     fullWidth.hidden = !self.hasTouchBar;
@@ -2303,7 +2300,7 @@ static NSInteger urgency(NSDictionary *s) {
     for (Critter *c in self.critters) c.hue = hue;
     NSString *name = stats[@"session_name"] ?: [chosen[@"cwd"] lastPathComponent] ?: @"Claude";
     name = name.uppercaseString;
-    if (self.manualSid) name = [name stringByAppendingFormat:@"  %lu/%lu", pick + 1, live.count];
+    if (self.manualSid && live.count > 1) name = [name stringByAppendingFormat:@"  %lu/%lu", pick + 1, live.count];
     else if (live.count > 1) name = [name stringByAppendingFormat:@"  +%lu", live.count - 1];
     for (Panel *p in self.panels) {
         p.thread.textColor = [hue blendedColorWithFraction:0.45 ofColor:NSColor.whiteColor];
