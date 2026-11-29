@@ -27,7 +27,7 @@ The menu follows your system's light or dark theme. To hide the menu bar critter
 
 When Spotify or Apple Music is playing, the critter puts on headphones. While Claude is idle it bobs along with little notes floating up, the song shows in the menu bar, and the idle facts mention what you are listening to.
 
-The song's album art appears on the Touch Bar whenever there's a track, dimmed while paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu shows the same controls. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music. Behind the controls, and as a halo around the Touch Bar's album art, soft clouds in the cover's own colours drift slowly, a glow made from the artwork itself with nothing fetched from anywhere else.
+The song's album art appears on the Touch Bar whenever there's a track, dimmed while paused. Tap it and the stats make way for a media strip: the song and artist, previous, play/pause and next, and a seek slider with elapsed and total time. Tap ✕ to close it, or leave it and it tucks itself away after 20 seconds. The menu shows the same controls. The first time you use them, macOS asks once whether claude-critter may control Spotify or Music. While a song plays, soft clouds in the cover's own colours drift slowly behind the whole Touch Bar and the menu's music card, fading out when you pause: a glow made from the artwork itself, with nothing fetched from anywhere else.
 
 ## In the Control Strip
 

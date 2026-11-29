@@ -959,9 +959,10 @@ static NSArray<NSColor *> *coverPalette(NSImage *cover) {
     return picks;
 }
 
-/** Slow drifting clouds of colour taken from the album cover, painted behind the music controls. */
+/** Slow drifting clouds of colour taken from the album cover, painted behind the whole Touch Bar and the menu music card. */
 @interface Glow : NSView
 @property NSArray<NSColor *> *colors;
+@property BOOL fading;
 @property NSTimeInterval t;
 @property CGFloat radius, strength;
 @end
@@ -1010,7 +1011,6 @@ static Glow *glowBehind(NSView *view, CGFloat radius) {
 /** The Touch Bar's now-playing chip: just the album art, dimmed while paused. Tap to open the controls. */
 @interface MusicChip : NSView
 @property CoverArt *art;
-@property Glow *halo;
 @property (nonatomic) BOOL playing;
 @end
 
@@ -1022,11 +1022,9 @@ static Glow *glowBehind(NSView *view, CGFloat radius) {
     self.art.side = 24;
     self.art.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:self.art];
-    self.halo = glowBehind(self, 8);
-    self.halo.strength = 1.4;
     [NSLayoutConstraint activateConstraints:@[
         [self.art.centerXAnchor constraintEqualToAnchor:self.centerXAnchor], [self.art.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [self.widthAnchor constraintEqualToConstant:32], [self.heightAnchor constraintEqualToConstant:30]]];
+        [self.widthAnchor constraintEqualToConstant:30], [self.heightAnchor constraintEqualToConstant:30]]];
     return self;
 }
 
@@ -1506,7 +1504,10 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     NSView *content = [self rowLayout];
     [self.info addGestureRecognizer:swipe];
     self.root = [NSView new];
-    for (NSView *v in @[content, self.confetti]) {
+    self.glow = [Glow new];
+    self.glow.strength = 0.75;
+    self.glow.alphaValue = 0;
+    for (NSView *v in @[self.glow, content, self.confetti]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.root addSubview:v];
         [NSLayoutConstraint activateConstraints:@[
@@ -1550,8 +1551,6 @@ static NSStackView *transportControls(id target, CGFloat width, NSButton *__stro
     self.mediaStrip = [NSStackView stackViewWithViews:@[nowPlaying, controls, timeline, close]];
     self.mediaStrip.spacing = 10;
     self.mediaStrip.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 4);
-    self.glow = glowBehind(self.mediaStrip, 8);
-    self.glow.strength = 1.3;
     self.mediaStrip.hidden = YES;
 }
 
@@ -1975,10 +1974,9 @@ static NSInteger urgency(NSDictionary *s) {
         [p.confetti stepTo:now];
         [p.allow stepTo:now];
     }
-    for (Glow *g in @[self.bar.glow, self.bar.musicChip.halo]) {
-        if (g.superview.hidden || g.superview.superview.hidden) continue;
-        g.t = now;
-        g.needsDisplay = YES;
+    if (self.bar.glow.alphaValue > 0) {
+        self.bar.glow.t = now;
+        self.bar.glow.needsDisplay = YES;
     }
     if (self.popover.shown && !self.musicCard.hidden) {
         self.musicCard.glow.t = now;
@@ -2395,7 +2393,7 @@ static NSImage *thumbnail(NSImage *cover) {
 - (void)setArtwork:(NSImage *)artwork {
     _artwork = artwork;
     self.palette = coverPalette(artwork);
-    self.bar.glow.colors = self.bar.musicChip.halo.colors = self.musicCard.glow.colors = self.palette;
+    self.bar.glow.colors = self.musicCard.glow.colors = self.palette;
 }
 
 /** Fetches the playing track's cover once per track: Spotify gives a URL, Apple Music hands over the image itself. */
@@ -2443,6 +2441,14 @@ static NSImage *thumbnail(NSImage *cover) {
     CGFloat fraction = duration ? position / duration : 0;
 
     Panel *p = self.bar;
+    CGFloat glowTarget = playing ? 1 : 0;
+    if (p.glow.alphaValue != glowTarget && !p.glow.fading) {
+        p.glow.fading = YES;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = reduceMotion() ? 0 : 1.2;
+            p.glow.animator.alphaValue = glowTarget;
+        } completionHandler:^{ p.glow.fading = NO; }];
+    }
     p.musicChip.art.image = self.artwork;
     p.musicChip.art.needsDisplay = YES;
     p.musicChip.playing = playing;
