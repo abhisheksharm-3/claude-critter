@@ -1592,9 +1592,49 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
  * What sits in the menu bar. With one session: the critter with its context ring and the state in words ("Noodling…
  * 1:45"). With several: the whole team as tiny critters. Either way a red pill when a session needs you, gold for Done!.
  */
+/**
+ * One line of menu bar text, drawn by hand. AppKit redraws the status item once per menu bar copy
+ * under that copy's appearance, and an NSTextField re-lays itself out on each appearance change,
+ * which queues the next redraw: a 60 Hz loop that cost most of the app's CPU.
+ */
+@interface MenuLabel : NSView
+@property (nonatomic) NSString *stringValue;
+@property (nonatomic) NSColor *textColor;
+@property NSFont *font;
+@end
+
+@implementation MenuLabel
+
+- (NSDictionary *)attributes { return @{NSFontAttributeName: self.font, NSForegroundColorAttributeName: self.textColor}; }
+
+- (void)setStringValue:(NSString *)value {
+    if ([value isEqualToString:_stringValue]) return;
+    _stringValue = [value copy];
+    [self invalidateIntrinsicContentSize];
+    self.needsDisplay = YES;
+}
+
+- (void)setTextColor:(NSColor *)color {
+    if ([color isEqual:_textColor]) return;
+    _textColor = color;
+    self.needsDisplay = YES;
+}
+
+- (NSSize)intrinsicContentSize {
+    NSSize size = [self.stringValue ?: @"" sizeWithAttributes:self.attributes];
+    return NSMakeSize(ceil(size.width), ceil(size.height));
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSSize size = self.intrinsicContentSize;
+    [self.stringValue ?: @"" drawAtPoint:NSMakePoint(0, (self.bounds.size.height - size.height) / 2) withAttributes:self.attributes];
+}
+
+@end
+
 @interface MenuBarView : NSView
 @property Critter *critter;
-@property NSTextField *title, *time;
+@property MenuLabel *title, *time;
 @property NSStackView *text, *team;
 @property NSColor *pill;
 @end
@@ -1609,8 +1649,12 @@ static NSStackView *transportControls(id target, CGFloat width, PixelButton *__s
     self.critter.clickThrough = YES;
     self.team = [NSStackView stackViewWithViews:@[]];
     self.team.spacing = -4;
-    self.title = label(systemFont(12, NSFontWeightSemibold), NSColor.labelColor);
-    self.time = label(numberFont(11, NSFontWeightMedium), NSColor.secondaryLabelColor);
+    self.title = [MenuLabel new];
+    self.title.font = systemFont(12, NSFontWeightSemibold);
+    self.title.textColor = NSColor.labelColor;
+    self.time = [MenuLabel new];
+    self.time.font = numberFont(11, NSFontWeightMedium);
+    self.time.textColor = NSColor.secondaryLabelColor;
     self.text = [NSStackView stackViewWithViews:@[self.title, self.time]];
     self.text.spacing = 5;
     self.text.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
@@ -2230,7 +2274,14 @@ enum { kMaxObstacles = 8 };
 @property NSHashTable<NSView *> *closing;
 @property NSTimeInterval systemTouchedAt;
 @property NSTimeInterval mediaTouchedAt, playerPolledAt;
+@property NSUInteger frameCount;
 @end
+
+/**
+ * Menu bar critters redraw on every third 30 fps frame. Each menu bar redraw makes AppKit re-render
+ * the status item on the CPU once per display, which cost most of the app's CPU at 30 fps.
+ */
+static const NSUInteger kMenuBarFrameStride = 3;
 
 @implementation App
 
@@ -2562,7 +2613,9 @@ static NSInteger urgency(NSDictionary *s) {
 
 - (void)frame {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    BOOL isMenuBarFrame = self.frameCount++ % kMenuBarFrameStride == 0;
     for (Critter *c in self.critters) {
+        if (c == self.menuView.critter && !isMenuBarFrame) continue;
         c.t = now;
         c.needsDisplay = YES;
     }
@@ -2584,12 +2637,11 @@ static NSInteger urgency(NSDictionary *s) {
         self.musicCard.glow.t = now;
         self.musicCard.glow.needsDisplay = YES;
     }
-    if (self.menuView) {
+    if (self.menuView && isMenuBarFrame) {
         for (Critter *c in self.menuView.team.arrangedSubviews) {
             c.t = now;
             c.needsDisplay = YES;
         }
-        if (self.menuView.pill) self.menuView.needsDisplay = YES;
     }
     if (self.popover.shown) {
         NSMutableArray<Critter *> *popCritters = [NSMutableArray new];
